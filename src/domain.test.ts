@@ -29,6 +29,15 @@ const item = (overrides: Partial<Item> = {}): Item => ({
 });
 
 describe('money calculations', () => {
+  it('低利润阈值区分零、格式错误与金额超限', () => {
+    expect(yuanToCents('0')).toBe(0);
+    expect(yuanToCents('0.01')).toBe(1);
+    expect(yuanToCents('12.34')).toBe(1234);
+    for (const value of ['', '   ', '-1', '1.234', '1e3']) {
+      expect(() => yuanToCents(value)).toThrow('不正确');
+    }
+    expect(() => yuanToCents('999999999999999')).toThrow(RangeError);
+  });
   it('converts decimal yuan without floating point drift', () => {
     expect(yuanToCents('0.10')).toBe(10);
     expect(yuanToCents('0.29')).toBe(29);

@@ -579,19 +579,27 @@ function InventoryAdjustmentModal({
           <b>{before} 件</b>
           <small>单件成本 {money(item.purchaseCents)}</small>
         </div>
-        <label>
-          操作类型
-          <select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-            <option value="stock_in">补货入库</option>
-            <option value="adjustment">盘点调整</option>
-          </select>
-        </label>
-        <FormInput
-          label={kind === 'stock_in' ? '新增数量' : '盘点后数量'}
-          type="number"
-          value={amount}
-          onChange={setAmount}
-        />
+        <div className="two">
+          <label>
+            操作类型
+            <select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
+              <option value="stock_in">补货入库</option>
+              <option value="adjustment">盘点调整</option>
+            </select>
+          </label>
+          <FormInput
+            label={kind === 'stock_in' ? '新增数量' : '盘点后数量'}
+            type="number"
+            value={amount}
+            onChange={setAmount}
+          />
+        </div>
+        {kind === 'stock_in' && (
+          <div className="restock-notice">
+            本次补货沿用单件成本 <b>{money(item.purchaseCents)}</b> 和购入日{' '}
+            <b>{item.purchaseDate}</b>。若进价或日期不同，请另行添加商品，分别计算成本和库存天数。
+          </div>
+        )}
         <FormInput label="备注（可选）" value={note} onChange={setNote} />
         <p className="form-hint">
           变动后库存：<b>{Number.isFinite(after) ? after : '—'} 件</b>（{delta >= 0 ? '+' : ''}

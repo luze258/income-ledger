@@ -1,7 +1,7 @@
-import { elapsedDays, paymentStatus, receiptReconciliation } from '../finance';
+import { hasOverduePrincipal, paymentStatus, receiptReconciliation } from '../finance';
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Search, Trash2 } from 'lucide-react';
-import { inventoryDays, money, profitCents, yuanToCents } from '../domain';
+import { dateKey, inventoryDays, money, profitCents, yuanToCents } from '../domain';
 import { AsyncButton } from '../actions';
 import { useFeedback } from '../feedback';
 import type { FinanceState, Item } from '../types';
@@ -102,6 +102,7 @@ export function Products({
     }
   });
   const normalizedQuery = useDeferredValue(query).trim().toLocaleLowerCase('zh-CN');
+  const today = dateKey();
   const list = useMemo(
     () =>
       items
@@ -112,9 +113,7 @@ export function Products({
               .includes(normalizedQuery) &&
             (category === '全部分类' || item.category === category) &&
             (status === 'all' || item.status === status) &&
-            (quickJump !== 'occupied' ||
-              ((item.status === 'in_stock' || paymentStatus(item) === 'pending') &&
-                elapsedDays(item.purchaseDate) > 15)) &&
+            (quickJump !== 'occupied' || hasOverduePrincipal(item, finance, today)) &&
             (quickJump !== 'oldStock' ||
               (item.status === 'in_stock' && inventoryDays(item) > 30)) &&
             (quickJump !== 'lowProfit' ||
@@ -143,6 +142,8 @@ export function Products({
         }),
     [
       items,
+      finance,
+      today,
       quickJump,
       lowProfitCents,
       normalizedQuery,
@@ -294,7 +295,7 @@ export function Products({
               stock: '待售库存',
               stagnant: '滞销库存',
               lowProfit: '低利润 / 亏损',
-              occupied: '付款超过15天仍占用本金',
+              occupied: '购入超过15天仍占用本金',
               oldStock: '库存超过30天',
             }[quickJump]
           }

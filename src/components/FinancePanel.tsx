@@ -134,7 +134,7 @@ export function FinancePanel({
   const [recovery, setRecovery] = useState<AfterSale | null>(null);
   const [recoveryDate, setRecoveryDate] = useState(dateKey());
 
-  const { overdue, oldStock } = financeReminders(items);
+  const { overdue, oldStock } = financeReminders(items, finance);
   async function saveSettings() {
     if (cash && !isDateKey(checked)) throw new Error('请选择有效核对日期');
     await onSave({
@@ -254,7 +254,7 @@ export function FinancePanel({
           </p>
           <p role="status">
             {overdue.length
-              ? `付款超过15天仍占用本金：${overdue.length}条（未售库存及待回款）。`
+              ? `购入超过15天仍占用本金：${overdue.length}条（未售库存及待回款）。`
               : ''}
             {oldStock.length ? `库存超过30天：${oldStock.length}条。` : ''}
             {summary.occupied > finance.capitalLimitCents ? '总占用本金超过上限。' : ''}
@@ -337,8 +337,10 @@ export function FinancePanel({
                     </b>
                     <small>
                       {paymentStatus(i) === 'historical' ? '历史回款待确认' : '待回款'} · 卖出{' '}
-                      {i.saleDate} · 等待 {elapsedDays(i.saleDate ?? i.purchaseDate)}天 · 本金已占用{' '}
-                      {turnoverDays(i)}天
+                      {i.saleDate} · 等待 {elapsedDays(i.saleDate ?? i.purchaseDate)}天 ·{' '}
+                      {outstandingPrincipal(i, finance) > 0
+                        ? `本金已占用 ${turnoverDays(i)}天`
+                        : '当前未占用本金'}
                     </small>
                   </div>
                   <span>预计到账 {money(outstandingReceipt(i, finance))}</span>

@@ -38,7 +38,7 @@ export function Dashboard({
 }) {
   const items = allItems.filter((item) => !item.deletedAt);
   const summary = financeSummary(allItems, finance);
-  const reminders = financeReminders(allItems);
+  const reminders = financeReminders(allItems, finance);
   const target = Number(localStorage.getItem('income-ledger-profit-goal') || 0);
   const months = Array.from({ length: 6 }, (_, index) => {
     const key = monthKeyOffset(-5 + index);
@@ -212,7 +212,7 @@ export function Dashboard({
               <small>条待核对</small>
             </AsyncButton>
             <AsyncButton className="reminder-card" onClick={() => onOpenProducts('occupied')}>
-              <span>付款超过15天仍占用本金</span>
+              <span>购入超过15天仍占用本金</span>
               <b>{reminders.overdue.length}</b>
               <small>未售库存及待回款</small>
             </AsyncButton>

@@ -292,6 +292,46 @@ describe('回款、周转和售后口径', () => {
     });
   });
 
+  it('退货只在确认收回后转移本金，部分退回保留剩余本金提醒', () => {
+    const today = '2026-11-01';
+    const refund: AfterSale = {
+      id: 'refund',
+      itemId: sale.id,
+      kind: 'return',
+      date: '2026-10-20',
+      quantity: 1,
+      refundCents: 44000,
+      deductedFromReceipt: true,
+      lossCents: 0,
+      reason: '退回一件',
+    };
+    const waiting = { ...defaultFinance(), afterSales: [refund] };
+    expect(financeSummary([sale], waiting)).toMatchObject({ pendingAmount: 0, occupied: 40000 });
+    expect(financeReminders([sale], waiting, today).overdue).toEqual([sale]);
+
+    const stock: Item = {
+      ...sale,
+      id: 'stock',
+      status: 'in_stock',
+      paymentStatus: undefined,
+      saleDate: undefined,
+      saleCents: undefined,
+    };
+    const recovered = {
+      ...waiting,
+      afterSales: [{ ...refund, recoveredDate: '2026-10-21', returnedItemId: stock.id }],
+    };
+    expect(financeSummary([sale, stock], recovered)).toMatchObject({
+      pending: [sale],
+      pendingPrincipal: 0,
+      occupied: 40000,
+    });
+    expect(financeReminders([sale, stock], recovered, today).overdue).toEqual([stock]);
+    const pair = { ...sale, quantity: 2, saleCents: 90000 };
+    expect(financeSummary([pair, stock], recovered).occupied).toBe(80000);
+    expect(financeReminders([pair, stock], recovered, today).overdue).toEqual([pair, stock]);
+  });
+
   it('15天边界涵盖未售和待回款，排除已到账、历史及已删除记录', () => {
     const inventory: Item = {
       ...sale,
@@ -306,13 +346,15 @@ describe('回款、周转和售后口径', () => {
       pending,
       { ...inventory, id: '15days', purchaseDate: '2026-10-03' },
       { ...inventory, id: 'old-stock', purchaseDate: '2026-09-17' },
+      { ...inventory, id: 'free', purchaseCents: 0, purchaseDate: '2026-09-17' },
+      { ...pending, id: 'free-pending', purchaseCents: 0 },
       { ...sale, id: 'received', paymentStatus: 'received', purchaseDate: '2026-09-01' },
       { ...sale, id: 'historical', paymentStatus: undefined, purchaseDate: '2026-09-01' },
       { ...inventory, id: 'deleted', deletedAt: 1 },
     ];
-    const reminders = financeReminders(items, '2026-10-18');
+    const reminders = financeReminders(items, defaultFinance(), '2026-10-18');
     expect(reminders.overdue.map((i) => i.id)).toEqual(['stock', 'pending', 'old-stock']);
-    expect(reminders.oldStock.map((i) => i.id)).toEqual(['old-stock']);
+    expect(reminders.oldStock.map((i) => i.id)).toEqual(['old-stock', 'free']);
   });
 
   it.each([43000, 45000, 0])('到账 %s 分的差额留待核对，补原因后按到账月份计入收益', (amount) => {

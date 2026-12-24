@@ -896,6 +896,18 @@
 .ledger-app .modal:has(.ledger-quantity-form) {
   width: min(620px, 100%);
 }
+.ledger-app .restock-notice {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.ledger-app .restock-notice b {
+  white-space: nowrap;
+}
 .ledger-app .ledger-quantity-form > p {
   color: var(--muted);
   line-height: 1.6;
@@ -1007,6 +1019,12 @@
   line-height: 1.7;
 }
 /* Region 5: period controls, summary, breakdown and report remain distinct. */
+.ledger-app .report-basis {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
 .ledger-app .region-stats .period-statistics {
   border-bottom: 1px solid var(--line);
   padding-bottom: 24px;
@@ -1121,6 +1139,17 @@
   background: var(--canvas);
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+.ledger-app .low-profit-input {
+  min-width: 0;
+}
+.ledger-app .low-profit-input [role='alert'] {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.6;
+}
+.app.ledger-app .low-profit-input [aria-invalid='true'] {
+  border-color: var(--negative);
 }
 .ledger-app .region-settings .muted {
   display: block;

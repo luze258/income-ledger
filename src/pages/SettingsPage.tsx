@@ -30,6 +30,74 @@ import {
 } from '../components/Shared';
 
 import { saveOutput } from '../exportFile';
+
+function LowProfitInput({ cents, onCommit }: { cents: number; onCommit: (cents: number) => void }) {
+  const [draft, setDraft] = useState<string>();
+  const [error, setError] = useState('');
+  const errorId = React.useId();
+  const errorRef = React.useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    errorRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [error]);
+
+  function reset() {
+    setDraft(undefined);
+    setError('');
+  }
+
+  function commit() {
+    if (draft === undefined) return;
+    let next: number;
+    try {
+      next = yuanToCents(draft);
+    } catch (reason) {
+      setError(
+        !draft.trim()
+          ? '阈值不能为空。若要设为零，请输入 0。'
+          : reason instanceof RangeError
+            ? '金额过大，请输入较小的金额。'
+            : '请输入非负金额，最多保留两位小数。',
+      );
+      return;
+    }
+    onCommit(next);
+    reset();
+  }
+
+  return (
+    <div className="low-profit-input">
+      <label>
+        低利润阈值（元）
+        <input
+          inputMode="decimal"
+          value={draft ?? centsToYuan(cents)}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? errorId : undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setError('');
+          }}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Enter') commit();
+            if (event.key === 'Escape') reset();
+          }}
+        />
+      </label>
+      {error && (
+        <small ref={errorRef} id={errorId} role="alert" className="loss">
+          {error}当前仍为 {money(cents)}。
+          <button type="button" className="text-button" onClick={reset}>
+            恢复原值
+          </button>
+        </small>
+      )}
+    </div>
+  );
+}
+
 export function SettingsPage({
   onDraftChange,
   section,
@@ -319,15 +387,9 @@ export function SettingsPage({
                   onPreferences({ ...preferences, stagnantDays: Math.max(1, Number(value) || 1) })
                 }
               />
-              <FormInput
-                label="低利润阈值（元）"
-                type="number"
-                value={centsToYuan(preferences.lowProfitCents)}
-                onChange={(value) => {
-                  try {
-                    onPreferences({ ...preferences, lowProfitCents: yuanToCents(value || '0') });
-                  } catch {}
-                }}
+              <LowProfitInput
+                cents={preferences.lowProfitCents}
+                onCommit={(lowProfitCents) => onPreferences({ ...preferences, lowProfitCents })}
               />
             </div>
             <small className="muted">

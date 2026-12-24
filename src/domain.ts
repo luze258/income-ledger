@@ -29,7 +29,7 @@ export function yuanToCents(value: string | number) {
   if (!/^\d+(\.\d{0,2})?$/.test(normalized)) throw new Error(`金额“${value}”不正确`);
   const [whole, decimal = ''] = normalized.split('.');
   const cents = Number(whole) * 100 + Number(decimal.padEnd(2, '0'));
-  if (!Number.isSafeInteger(cents) || cents < 0) throw new Error(`金额“${value}”超出范围`);
+  if (!Number.isSafeInteger(cents) || cents < 0) throw new RangeError(`金额“${value}”超出范围`);
   return cents;
 }
 

@@ -56,16 +56,17 @@ export function receiptReconciliation(item: Item, state: FinanceState) {
   return { expectedCents, differenceCents, status };
 }
 
-/** 历史回款未经确认，不作为新业务占用或超期；超过15天包含未售库存。 */
-export function financeReminders(items: Item[], today = dateKey()) {
-  const active = items.filter((i) => !i.deletedAt);
-  const overdue = active.filter(
-    (i) =>
-      (i.status === 'in_stock' || paymentStatus(i) === 'pending') &&
-      elapsedDays(i.purchaseDate, today) > 15,
-  );
-  const oldStock = active.filter(
-    (i) => i.status === 'in_stock' && elapsedDays(i.purchaseDate, today) > 30,
+/** 退款和收回可能发生在不同日期，是否仍占用本金取决于实际收回数量。 */
+export function hasOverduePrincipal(item: Item, state: FinanceState, today: string) {
+  if (item.deletedAt || elapsedDays(item.purchaseDate, today) <= 15) return false;
+  if (item.status === 'in_stock') return principal(item) > 0;
+  return paymentStatus(item) === 'pending' && outstandingPrincipal(item, state) > 0;
+}
+
+export function financeReminders(items: Item[], state: FinanceState, today = dateKey()) {
+  const overdue = items.filter((item) => hasOverduePrincipal(item, state, today));
+  const oldStock = items.filter(
+    (i) => !i.deletedAt && i.status === 'in_stock' && elapsedDays(i.purchaseDate, today) > 30,
   );
   return { overdue, oldStock };
 }

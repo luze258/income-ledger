@@ -46,7 +46,7 @@ describe('回款首页展示', () => {
     expect(html).toContain('新业务待回款 · 1 条');
     expect(html).toContain('历史回款待确认 · 1 条');
     expect(html).toContain('结算差额待核对 · 1 条');
-    expect(html).toContain('付款超过15天仍占用本金：2条');
+    expect(html).toContain('购入超过15天仍占用本金：2条');
     expect(html).toContain('差额商品');
     expect(html).toContain('核对结算差额');
     expect(html).toContain('差额（实际－预计）¥-10.00');

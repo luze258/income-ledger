@@ -104,6 +104,10 @@ export function Stats({
   const reportRows = view === 'year' ? yearly : monthly;
   return (
     <section className={`panel region-stats stats-${view}`}>
+      <p className="report-basis">
+        {view === 'ranking' ? '售出净收益按单条售出记录排名。' : '按售出日期统计，含待回款。'}
+        分次到账可能把一笔交易拆成多条记录，影响记录数和每条平均收益。记录数不代表订单数或件数。
+      </p>
       {view === 'overview' && (
         <>
           <PeriodStats sold={sold} />
@@ -208,7 +212,7 @@ function PeriodStats({ sold }: { sold: Item[] }) {
     <div className="period-statistics">
       <div className="region-heading">
         <h2>区间经营表现</h2>
-        <p>按售出日期统计，含待回款；确认回款收益请查看资金概览。</p>
+        <p>已确认回款收益请查看资金概览。</p>
       </div>
       <div className="period-tabs">
         {[
