@@ -23,17 +23,20 @@ export function FormInput({
   value,
   onChange,
   type = 'text',
+  disabled,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
+  disabled?: boolean;
 }) {
   return (
     <label>
       {label}
       <input
         type={type}
+        disabled={disabled}
         step={type === 'number' ? '0.01' : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}

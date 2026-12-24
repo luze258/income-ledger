@@ -130,7 +130,7 @@ export function Dashboard({
                 </thead>
                 <tbody>
                   {recent.map((item) => {
-                    const reconciliation = receiptReconciliation(item, finance);
+                    const reconciliation = receiptReconciliation(item, finance, allItems);
                     const status =
                       item.status === 'in_stock'
                         ? '库存中'
@@ -212,7 +212,7 @@ export function Dashboard({
               <small>条待核对</small>
             </AsyncButton>
             <AsyncButton className="reminder-card" onClick={() => onOpenProducts('occupied')}>
-              <span>购入超过15天仍占用本金</span>
+              <span>占用超过 15 天</span>
               <b>{reminders.overdue.length}</b>
               <small>未售库存及待回款</small>
             </AsyncButton>
@@ -235,7 +235,7 @@ export function Dashboard({
         </section>
       </div>
       <p className="phase2-boundary">
-        历史回款待确认独立保留，不计新业务待回款与营运占用。现金余额需人工核对，不据此推算可用资金。
+        占用从付款日起算，缺失时按购入日估算。历史回款待确认独立保留，不计新业务待回款与营运占用。现金余额需人工核对，不据此推算可用资金。
       </p>
       <div className="goal-summary">
         <span>

@@ -1,3 +1,5 @@
+import { batchLabel } from '../orders';
+import { occupiedLabel } from '../finance';
 import { hasOverduePrincipal, paymentStatus, receiptReconciliation } from '../finance';
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Search, Trash2 } from 'lucide-react';
@@ -108,7 +110,17 @@ export function Products({
       items
         .filter(
           (item) =>
-            `${item.name} ${item.note ?? ''} ${item.tags.join(' ')}`
+            [
+              item.name,
+              item.note,
+              item.channel,
+              item.externalOrderNo,
+              item.orderId,
+              item.receiptId,
+              item.batchId,
+              ...item.tags,
+            ]
+              .join(' ')
               .toLocaleLowerCase('zh-CN')
               .includes(normalizedQuery) &&
             (category === '全部分类' || item.category === category) &&
@@ -261,7 +273,7 @@ export function Products({
           <div className="search">
             <Search size={17} />
             <input
-              placeholder="搜索名称、备注或标签"
+              placeholder="搜索名称、订单号、批次或标签"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -295,7 +307,7 @@ export function Products({
               stock: '待售库存',
               stagnant: '滞销库存',
               lowProfit: '低利润 / 亏损',
-              occupied: '购入超过15天仍占用本金',
+              occupied: '占用超过 15 天',
               oldStock: '库存超过30天',
             }[quickJump]
           }
@@ -643,10 +655,14 @@ export function Products({
           <div className="grow">
             <b>{item.name}</b>
             <small>
+              {item.batchId || item.status === 'in_stock' ? batchLabel(item) : '历史明细'} ·{' '}
+              {occupiedLabel(item)} {item.externalOrderNo}
+            </small>
+            <small>
               {item.category} · {item.quantity ?? 1} 件
               {item.status === 'in_stock'
                 ? ` · 购入单价 ${money(item.purchaseCents)} · 库存 ${inventoryDays(item)} 天`
-                : ` · ${receiptReconciliation(item, finance).status === 'pending' ? '差额待核对' : paymentStatus(item) === 'pending' ? '待回款' : paymentStatus(item) === 'received' ? '已回款' : '历史回款待确认'}`}
+                : ` · ${receiptReconciliation(item, finance, items).status === 'pending' ? '差额待核对' : paymentStatus(item) === 'pending' ? '待回款' : paymentStatus(item) === 'received' ? '已回款' : '历史回款待确认'}`}
             </small>
           </div>
           {item.status === 'sold' ? (
@@ -662,7 +678,7 @@ export function Products({
           )}
           {item.status === 'sold' &&
             (paymentStatus(item) !== 'received' ||
-              receiptReconciliation(item, finance).status === 'pending') && (
+              receiptReconciliation(item, finance, items).status === 'pending') && (
               <AsyncButton className="outline" onClick={() => onReceipt(item)}>
                 核对回款
               </AsyncButton>

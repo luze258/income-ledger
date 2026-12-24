@@ -1,6 +1,17 @@
 export type ItemStatus = 'in_stock' | 'sold';
 
 export type Item = {
+  productId?: string;
+  batchId?: string;
+  channel?: string;
+  paidDate?: string;
+  orderId?: string;
+  /** 每条销售来源对应一条扣库流水，分次到账不改变来源。 */
+  saleLineId?: string;
+  externalOrderNo?: string;
+  receiptId?: string;
+  receiptTotalCents?: number;
+  receiptQuantity?: number;
   id: string;
   name: string;
   category: string;
@@ -44,6 +55,7 @@ export type PerOrderOrUnit = 'per_order' | 'per_unit';
 export type FixedOrPercent = 'fixed' | 'percent';
 
 export type InventoryMovement = {
+  orderId?: string;
   id: string;
   itemId: string;
   kind: InventoryMovementKind;
@@ -75,7 +87,7 @@ export type FeeTemplate = {
 
 export type Backup = {
   format: 'income-ledger-backup';
-  version: 1 | 2 | 3 | 4;
+  version: 1 | 2 | 3 | 4 | 5;
   exportedAt: string;
   items: Item[];
   categories: string[];

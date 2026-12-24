@@ -1,3 +1,6 @@
+import { tradeStats } from '../orders';
+import { financeSummary, defaultFinance } from '../finance';
+import type { FinanceState } from '../types';
 import React, { useState } from 'react';
 
 import { Package, TrendingUp, Wallet } from 'lucide-react';
@@ -60,14 +63,40 @@ export function ProfitGoal({ profit }: { profit: number }) {
 
 export function Stats({
   items,
+  finance = defaultFinance(),
   view,
 }: {
   items: Item[];
+  finance?: FinanceState;
   view: 'overview' | 'month' | 'year' | 'ranking';
 }) {
   const sold = items.filter((x) => x.status === 'sold');
-  const monthly = monthlySummary(sold);
-  const yearly = yearlySummary(sold);
+  const periods = (length: number) => {
+    const rows = length === 7 ? monthlySummary(sold) : yearlySummary(sold);
+    const keys = new Set([
+      ...rows.map((i) => i.period),
+      ...sold.map((i) => i.receivedDate?.slice(0, length)),
+      ...finance.afterSales.flatMap((a) => [
+        a.date.slice(0, length),
+        a.recoveredDate?.slice(0, length),
+      ]),
+    ]);
+    return [...keys]
+      .filter((key): key is string => !!key)
+      .sort()
+      .reverse()
+      .map(
+        (period) =>
+          rows.find((r) => r.period === period) ?? {
+            period,
+            count: 0,
+            profitCents: 0,
+            revenueCents: 0,
+          },
+      );
+  };
+  const monthly = periods(7),
+    yearly = periods(4);
   const revenue = sold.reduce((sum, x) => sum + (x.saleCents ?? 0), 0);
   const total = sold.reduce((sum, x) => sum + profitCents(x), 0);
   const profitRanking = [...sold].sort((a, b) => profitCents(b) - profitCents(a)).slice(0, 10);
@@ -106,12 +135,13 @@ export function Stats({
     <section className={`panel region-stats stats-${view}`}>
       <p className="report-basis">
         {view === 'ranking' ? '售出净收益按单条售出记录排名。' : '按售出日期统计，含待回款。'}
-        分次到账可能把一笔交易拆成多条记录，影响记录数和每条平均收益。记录数不代表订单数或件数。
+        订单按售出日去重，到账按实际日期去重，订单均利只含关联订单。分次到账会拆分明细，记录数不代表订单数或件数。
       </p>
       {view === 'overview' && (
         <>
           <PeriodStats sold={sold} />
           <Title title="全部售出记录统计" note={`${sold.length} 条已售出记录 · 按售出日期统计`} />
+          <Counts stats={tradeStats(items)} />
           <div className="stat-grid">
             <Card title="销售额" value={money(revenue)} icon={<Wallet />} />
             <Card title="售出净收益" value={money(total)} icon={<TrendingUp />} />
@@ -135,7 +165,7 @@ export function Stats({
             ))}
             {!platformGroups.length && <Empty text="暂无平台销售数据" />}
           </div>
-          <ReportTable rows={monthly.slice(0, 12)} />
+          <ReportTable items={items} finance={finance} rows={monthly.slice(0, 12)} />
         </>
       )}
       {(view === 'month' || view === 'year') && (
@@ -144,7 +174,7 @@ export function Stats({
             title={view === 'month' ? '月度报表' : '年度报表'}
             note={`${reportRows.length} 个周期 · 按售出日期 · 金额单位：元`}
           />
-          <ReportTable rows={reportRows} />
+          <ReportTable items={items} finance={finance} rows={reportRows} />
         </>
       )}
       {view === 'ranking' && (
@@ -193,12 +223,12 @@ function PeriodStats({ sold }: { sold: Item[] }) {
   if (period === 'week') end.setDate(end.getDate() + 7);
   else if (period === 'year') end.setFullYear(end.getFullYear() + 1);
   else end.setMonth(end.getMonth() + 1);
-  const filtered = sold.filter((item) => {
-    const date = item.saleDate ?? '';
+  const inRange = (date: string) => {
     return period === 'custom'
       ? (!from || date >= from) && (!to || date <= to)
       : date >= dateKey(start) && date < dateKey(end);
-  });
+  };
+  const filtered = sold.filter((i) => inRange(i.saleDate ?? ''));
   const groups = [...new Set(filtered.map((item) => item.category))]
     .map((category) => ({
       category,
@@ -248,6 +278,13 @@ function PeriodStats({ sold }: { sold: Item[] }) {
           icon={<TrendingUp />}
         />
       </div>
+      <Counts
+        stats={{
+          ...tradeStats(filtered),
+          receipts: tradeStats(sold.filter((i) => !!i.receivedDate && inRange(i.receivedDate)))
+            .receipts,
+        }}
+      />
       <h3>分类售出净收益</h3>
       {groups.map((group) => (
         <div
@@ -269,7 +306,23 @@ function PeriodStats({ sold }: { sold: Item[] }) {
   );
 }
 
-function ReportTable({ rows }: { rows: ReturnType<typeof monthlySummary> }) {
+function Counts({ stats: s }: { stats: ReturnType<typeof tradeStats> }) {
+  return (
+    <div className="trade-counts">
+      已关联 {s.orders} 单 · 售出 {s.quantity} 件 · 到账 {s.receipts} 笔 · 明细 {s.records}{' '}
+      条（未关联 {s.unlinked} 条） · 订单均利 {s.average == null ? '—' : money(s.average)}
+    </div>
+  );
+}
+function ReportTable({
+  rows,
+  items,
+  finance,
+}: {
+  items: Item[];
+  finance: FinanceState;
+  rows: ReturnType<typeof monthlySummary>;
+}) {
   return (
     <>
       <p className="report-scroll-hint">左右滚动查看完整报表，也可聚焦表格后使用方向键。</p>
@@ -286,19 +339,31 @@ function ReportTable({ rows }: { rows: ReturnType<typeof monthlySummary> }) {
           <b>售出净收益</b>
           <b>销售净利率</b>
         </div>
-        {rows.map((row) => (
-          <div className="report-row" key={row.period}>
-            <span>{row.period}</span>
-            <span>{row.count}</span>
-            <span>{money(row.revenueCents)}</span>
-            <span className={row.profitCents >= 0 ? 'gain' : 'loss'}>{money(row.profitCents)}</span>
-            <span>
-              {row.revenueCents
-                ? `${((row.profitCents / row.revenueCents) * 100).toFixed(1)}%`
-                : '—'}
-            </span>
-          </div>
-        ))}
+        {rows.map((row) => {
+          const totals = financeSummary(items, finance, row.period);
+          return (
+            <div key={row.period}>
+              <div className="report-row">
+                <span>{row.period}</span>
+                <span>{row.count}</span>
+                <span>{money(row.revenueCents)}</span>
+                <span className={row.profitCents >= 0 ? 'gain' : 'loss'}>
+                  {money(row.profitCents)}
+                </span>
+                <span>
+                  {row.revenueCents
+                    ? `${((row.profitCents / row.revenueCents) * 100).toFixed(1)}%`
+                    : '—'}
+                </span>
+              </div>
+              <Counts stats={tradeStats(items, row.period)} />
+              <div className="trade-counts">
+                已确认回款净收益 {money(totals.receivedProfit)} · 待核对收益{' '}
+                {money(totals.unreconciledProfit)}
+              </div>
+            </div>
+          );
+        })}
         {!rows.length && <Empty text="暂无可统计的数据" />}
       </div>
     </>

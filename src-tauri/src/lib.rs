@@ -101,19 +101,35 @@ const MIGRATION_6: &str = r#"
   ALTER TABLE items ADD COLUMN settlement_reason TEXT;
 "#;
 
+const MIGRATION_7: &str = r#"
+  ALTER TABLE items ADD COLUMN product_id TEXT;
+  ALTER TABLE items ADD COLUMN batch_id TEXT;
+  ALTER TABLE items ADD COLUMN channel TEXT;
+  ALTER TABLE items ADD COLUMN paid_date TEXT;
+  ALTER TABLE items ADD COLUMN order_id TEXT;
+  ALTER TABLE items ADD COLUMN sale_line_id TEXT;
+  ALTER TABLE items ADD COLUMN external_order_no TEXT;
+  ALTER TABLE items ADD COLUMN receipt_id TEXT;
+  ALTER TABLE items ADD COLUMN receipt_total_cents INTEGER;
+  ALTER TABLE items ADD COLUMN receipt_quantity INTEGER;
+  CREATE INDEX idx_items_product_id ON items(product_id);
+  CREATE INDEX idx_items_batch_id ON items(batch_id);
+  CREATE INDEX idx_items_order_id ON items(order_id);
+  CREATE INDEX idx_items_sale_line_id ON items(sale_line_id);
+  CREATE INDEX idx_items_receipt_id ON items(receipt_id);
+  CREATE INDEX idx_items_external_order_no ON items(external_order_no);
+  ALTER TABLE inventory_movements ADD COLUMN order_id TEXT;
+  CREATE INDEX idx_movements_order ON inventory_movements(order_id);
+  CREATE TABLE ledger_revision (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL);
+  INSERT INTO ledger_revision VALUES(1,0);
+"#;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let migrations = migrations();
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            commit_data,
-            upsert_item,
-            record_inventory_movement,
-            change_item_categories,
-            set_items_deleted,
-            permanently_delete_items
-        ])
+        .invoke_handler(tauri::generate_handler![commit_data])
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -182,6 +198,12 @@ fn migrations() -> Vec<Migration> {
             sql: MIGRATION_6,
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 7,
+            description: "purchase_batches_orders_receipts",
+            sql: MIGRATION_7,
+            kind: MigrationKind::Up,
+        },
     ]
 }
 
@@ -220,6 +242,32 @@ fn validate_item(value: &serde_json::Value) -> Result<(), String> {
     }
     for field in ["purchaseCents", "createdAt"] {
         non_negative_integer(value, field, true)?;
+    }
+    for key in [
+        "productId",
+        "batchId",
+        "channel",
+        "paidDate",
+        "orderId",
+        "saleLineId",
+        "externalOrderNo",
+        "receiptId",
+    ] {
+        if !value[key].is_null() {
+            non_empty_string(value, key)?;
+        }
+    }
+    if value["batchId"].is_null() != value["productId"].is_null()
+        || value["orderId"].is_null() != value["saleLineId"].is_null()
+        || (!value["orderId"].is_null()
+            && (value["status"] != "sold" || value["batchId"].is_null()))
+        || (!value["receiptId"].is_null() && value["paymentStatus"] != "received")
+        || value["paidDate"].as_str().is_some_and(|d| !valid_date(d))
+    {
+        return Err("采购、订单或回款关联无效".into());
+    }
+    for key in ["receiptTotalCents", "receiptQuantity"] {
+        non_negative_integer(value, key, !value["receiptId"].is_null())?;
     }
     if let Some(quantity) = item.get("quantity") {
         if !quantity.as_i64().is_some_and(|number| number >= 1) {
@@ -474,15 +522,15 @@ async fn sync_items(
     .bind(records).execute(&mut **tx).await.map_err(|error| error.to_string())?;
     sqlx::query(r#"INSERT INTO items
     (id,name,category,purchase_cents,quantity,purchase_date,status,expected_sale_cents,sale_cents,
-     shipping_cents,platform_fee_cents,other_fee_cents,sale_date,platform,note,tags_json,image_data,created_at,deleted_at,payment_status,received_date,received_cents,settlement_expected_cents,settlement_reason)
+     shipping_cents,platform_fee_cents,other_fee_cents,sale_date,platform,note,tags_json,image_data,created_at,deleted_at,payment_status,received_date,received_cents,settlement_expected_cents,settlement_reason,product_id,batch_id,channel,paid_date,order_id,sale_line_id,external_order_no,receipt_id,receipt_total_cents,receipt_quantity)
     SELECT json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.category'),
      json_extract(value,'$.purchaseCents'),COALESCE(json_extract(value,'$.quantity'),1),json_extract(value,'$.purchaseDate'),json_extract(value,'$.status'),
      json_extract(value,'$.expectedSaleCents'),json_extract(value,'$.saleCents'),
      json_extract(value,'$.shippingCents'),json_extract(value,'$.platformFeeCents'),json_extract(value,'$.otherFeeCents'),
      json_extract(value,'$.saleDate'),json_extract(value,'$.platform'),json_extract(value,'$.note'),
      COALESCE(json_extract(value,'$.tags'),'[]'),json_extract(value,'$.imageData'),
-     json_extract(value,'$.createdAt'),json_extract(value,'$.deletedAt'),CASE WHEN json_extract(value,'$.status')='sold' THEN COALESCE(json_extract(value,'$.paymentStatus'),'historical') END,json_extract(value,'$.receivedDate'),json_extract(value,'$.receivedCents'),json_extract(value,'$.settlementExpectedCents'),json_extract(value,'$.settlementReason') FROM json_each(?) WHERE true
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,purchase_cents=excluded.purchase_cents,quantity=items.quantity,purchase_date=excluded.purchase_date,status=excluded.status,expected_sale_cents=excluded.expected_sale_cents,sale_cents=excluded.sale_cents,shipping_cents=excluded.shipping_cents,platform_fee_cents=excluded.platform_fee_cents,other_fee_cents=excluded.other_fee_cents,sale_date=excluded.sale_date,platform=excluded.platform,note=excluded.note,tags_json=excluded.tags_json,image_data=COALESCE(excluded.image_data,items.image_data),deleted_at=excluded.deleted_at,payment_status=excluded.payment_status,received_date=excluded.received_date,received_cents=excluded.received_cents,settlement_expected_cents=excluded.settlement_expected_cents,settlement_reason=excluded.settlement_reason
+     json_extract(value,'$.createdAt'),json_extract(value,'$.deletedAt'),CASE WHEN json_extract(value,'$.status')='sold' THEN COALESCE(json_extract(value,'$.paymentStatus'),'historical') END,json_extract(value,'$.receivedDate'),json_extract(value,'$.receivedCents'),json_extract(value,'$.settlementExpectedCents'),json_extract(value,'$.settlementReason'),json_extract(value,'$.productId'),json_extract(value,'$.batchId'),json_extract(value,'$.channel'),json_extract(value,'$.paidDate'),json_extract(value,'$.orderId'),json_extract(value,'$.saleLineId'),json_extract(value,'$.externalOrderNo'),json_extract(value,'$.receiptId'),json_extract(value,'$.receiptTotalCents'),json_extract(value,'$.receiptQuantity') FROM json_each(?) WHERE true
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,category=excluded.category,purchase_cents=excluded.purchase_cents,quantity=items.quantity,purchase_date=excluded.purchase_date,status=excluded.status,expected_sale_cents=excluded.expected_sale_cents,sale_cents=excluded.sale_cents,shipping_cents=excluded.shipping_cents,platform_fee_cents=excluded.platform_fee_cents,other_fee_cents=excluded.other_fee_cents,sale_date=excluded.sale_date,platform=excluded.platform,note=excluded.note,tags_json=excluded.tags_json,image_data=COALESCE(excluded.image_data,items.image_data),deleted_at=excluded.deleted_at,payment_status=excluded.payment_status,received_date=excluded.received_date,received_cents=excluded.received_cents,settlement_expected_cents=excluded.settlement_expected_cents,settlement_reason=excluded.settlement_reason,created_at=excluded.created_at,product_id=excluded.product_id,batch_id=excluded.batch_id,channel=excluded.channel,paid_date=excluded.paid_date,order_id=excluded.order_id,sale_line_id=excluded.sale_line_id,external_order_no=excluded.external_order_no,receipt_id=excluded.receipt_id,receipt_total_cents=excluded.receipt_total_cents,receipt_quantity=excluded.receipt_quantity
   "#).bind(records).execute(&mut **tx).await.map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -506,6 +554,53 @@ async fn write_items(
 async fn commit_in_pool(pool: &sqlx::SqlitePool, data: &serde_json::Value) -> Result<(), String> {
     validate_commit_data(data)?;
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    if let Some(version) = data.get("expectedVersion") {
+        let current = version.as_i64().ok_or("账本版本无效")?;
+        let result =
+            sqlx::query("UPDATE ledger_revision SET version=version+1 WHERE id=1 AND version=?")
+                .bind(current)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        if result.rows_affected() != 1 {
+            return Err("账本已变动，请重新打开后核对".into());
+        }
+    }
+    if data["clearItems"] == true {
+        if !data["expectedVersion"].is_i64()
+            || data.get("items").is_some()
+            || data.get("itemUpdates").is_some()
+        {
+            return Err("清空操作需要明确的版本和独立载荷".into());
+        }
+        sqlx::query("DELETE FROM items")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(moves) = data.get("appendMovements") {
+        validate_inventory_movements(moves)?;
+        for m in moves.as_array().ok_or("流水格式错误")? {
+            let current:Option<i64>=sqlx::query_scalar("SELECT quantity FROM items WHERE id=? AND status='in_stock' AND deleted_at IS NULL")
+                .bind(m["itemId"].as_str()).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+            let before = m["quantityBefore"].as_i64().unwrap();
+            let after = m["quantityAfter"].as_i64().unwrap();
+            if current != Some(before) && !(before == 0 && current.is_none()) {
+                return Err("库存数量或状态已变化，请重新打开账本".into());
+            }
+            let row = data["itemUpdates"]
+                .as_array()
+                .and_then(|items| items.iter().find(|r| r["id"] == m["itemId"]))
+                .ok_or("库存更新缺失")?;
+            if after == 0 {
+                if row["status"] != "sold" || row["saleLineId"] != m["id"] {
+                    return Err("售罄明细无效".into());
+                }
+            } else if row["quantity"] != after || row["status"] != "in_stock" {
+                return Err("库存变化不一致".into());
+            }
+        }
+    }
     if let Some(items) = data.get("items") {
         write_items(&mut tx, items).await?;
     }
@@ -534,19 +629,48 @@ async fn commit_in_pool(pool: &sqlx::SqlitePool, data: &serde_json::Value) -> Re
       json_extract(value,'$.otherFeeCents'),json_extract(value,'$.createdAt') FROM json_each(?)"#)
       .bind(templates.to_string()).execute(&mut *tx).await.map_err(|error| error.to_string())?;
     }
-    if let Some(movements) = data.get("inventoryMovements") {
-        sqlx::query("DELETE FROM inventory_movements")
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
+    if let Some(movements) = data
+        .get("inventoryMovements")
+        .or_else(|| data.get("appendMovements"))
+    {
+        if data.get("inventoryMovements").is_some() {
+            sqlx::query("DELETE FROM inventory_movements")
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         sqlx::query(r#"INSERT INTO inventory_movements
-          (id,item_id,kind,quantity_delta,quantity_before,quantity_after,unit_cents,shipping_cents,shipping_mode,platform_fee_value,platform_fee_mode,other_fee_cents,other_fee_mode,note,created_at)
-          SELECT json_extract(value,'$.id'),json_extract(value,'$.itemId'),json_extract(value,'$.kind'),json_extract(value,'$.quantityDelta'),json_extract(value,'$.quantityBefore'),json_extract(value,'$.quantityAfter'),json_extract(value,'$.unitCents'),json_extract(value,'$.shippingCents'),json_extract(value,'$.shippingMode'),json_extract(value,'$.platformFeeValue'),json_extract(value,'$.platformFeeMode'),json_extract(value,'$.otherFeeCents'),json_extract(value,'$.otherFeeMode'),json_extract(value,'$.note'),json_extract(value,'$.createdAt') FROM json_each(?)"#)
+          (id,item_id,kind,quantity_delta,quantity_before,quantity_after,unit_cents,shipping_cents,shipping_mode,platform_fee_value,platform_fee_mode,other_fee_cents,other_fee_mode,note,created_at,order_id)
+          SELECT json_extract(value,'$.id'),json_extract(value,'$.itemId'),json_extract(value,'$.kind'),json_extract(value,'$.quantityDelta'),json_extract(value,'$.quantityBefore'),json_extract(value,'$.quantityAfter'),json_extract(value,'$.unitCents'),json_extract(value,'$.shippingCents'),json_extract(value,'$.shippingMode'),json_extract(value,'$.platformFeeValue'),json_extract(value,'$.platformFeeMode'),json_extract(value,'$.otherFeeCents'),json_extract(value,'$.otherFeeMode'),json_extract(value,'$.note'),json_extract(value,'$.createdAt'),json_extract(value,'$.orderId') FROM json_each(?)"#)
           .bind(movements.to_string()).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    }
+    if data.get("expectedVersion").is_some() {
+        let invalid: i64 = sqlx::query_scalar(r#"
+            SELECT EXISTS(
+              SELECT 1 FROM items i LEFT JOIN inventory_movements m ON i.sale_line_id=m.id
+              LEFT JOIN items source ON source.id=m.item_id
+              WHERE i.order_id IS NOT NULL AND (m.order_id IS NOT i.order_id OR source.batch_id IS NOT i.batch_id
+              OR i.deleted_at IS NOT NULL OR i.sale_cents IS NOT m.unit_cents*i.quantity OR (i.payment_status='received' AND i.receipt_id IS NULL))
+              UNION ALL
+              SELECT 1 FROM inventory_movements m LEFT JOIN items i ON i.sale_line_id=m.id
+              WHERE m.order_id IS NOT NULL GROUP BY m.id
+              HAVING SUM(i.quantity) IS NOT -m.quantity_delta OR SUM(i.shipping_cents) IS NOT m.shipping_cents
+                 OR SUM(i.platform_fee_cents) IS NOT m.platform_fee_value OR SUM(i.other_fee_cents) IS NOT m.other_fee_cents
+              UNION ALL
+              SELECT 1 FROM items WHERE receipt_id IS NOT NULL GROUP BY receipt_id
+              HAVING SUM(quantity) IS NOT MIN(receipt_quantity) OR MIN(receipt_quantity)!=MAX(receipt_quantity)
+                  OR SUM(received_cents) IS NOT MIN(receipt_total_cents) OR MIN(receipt_total_cents)!=MAX(receipt_total_cents)
+                  OR COUNT(DISTINCT COALESCE(order_id,id))!=1 OR COUNT(DISTINCT received_date)!=1
+                  OR COUNT(DISTINCT COALESCE(settlement_reason,''))!=1
+            )"#).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+        if invalid != 0 {
+            return Err("销售流水或回款关联不一致，未保存".into());
+        }
     }
     tx.commit().await.map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 async fn upsert_in_pool(pool: &sqlx::SqlitePool, record: &serde_json::Value) -> Result<(), String> {
     validate_item(record)?;
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
@@ -581,9 +705,9 @@ fn validate_inventory_movement(value: &serde_json::Value) -> Result<(), String> 
     let after = value
         .get("quantityAfter")
         .and_then(serde_json::Value::as_i64)
-        .filter(|number| *number >= 1)
-        .ok_or("变动后数量至少为 1")?;
-    if before + delta != after {
+        .filter(|number| *number >= 1 || (*number == 0 && value["kind"] == "partial_sale"))
+        .ok_or("变动后数量无效")?;
+    if before.checked_add(delta) != Some(after) {
         return Err("库存变动前后数量不一致".into());
     }
     for field in [
@@ -597,6 +721,7 @@ fn validate_inventory_movement(value: &serde_json::Value) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(test)]
 async fn record_inventory_movement_in_pool(
     pool: &sqlx::SqlitePool,
     record: &serde_json::Value,
@@ -690,102 +815,11 @@ async fn database_pool(app: &tauri::AppHandle) -> Result<sqlx::SqlitePool, Strin
 
 #[tauri::command]
 async fn commit_data(app: tauri::AppHandle, data: serde_json::Value) -> Result<(), String> {
+    if !data["expectedVersion"].is_i64() {
+        return Err("缺少账本版本".into());
+    }
     let pool = database_pool(&app).await?;
     let result = commit_in_pool(&pool, &data).await;
-    pool.close().await;
-    result
-}
-
-#[tauri::command]
-async fn upsert_item(app: tauri::AppHandle, record: serde_json::Value) -> Result<(), String> {
-    let pool = database_pool(&app).await?;
-    let result = upsert_in_pool(&pool, &record).await;
-    pool.close().await;
-    result
-}
-
-#[tauri::command]
-async fn record_inventory_movement(
-    app: tauri::AppHandle,
-    record: serde_json::Value,
-    movement: serde_json::Value,
-    sold_record: Option<serde_json::Value>,
-) -> Result<(), String> {
-    let pool = database_pool(&app).await?;
-    let result =
-        record_inventory_movement_in_pool(&pool, &record, &movement, sold_record.as_ref()).await;
-    pool.close().await;
-    result
-}
-
-fn validate_ids(ids: &[String]) -> Result<(), String> {
-    if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
-        Err("至少提供一条有效记录 ID".into())
-    } else {
-        Ok(())
-    }
-}
-
-#[tauri::command]
-async fn change_item_categories(
-    app: tauri::AppHandle,
-    ids: Vec<String>,
-    category: String,
-) -> Result<(), String> {
-    validate_ids(&ids)?;
-    if category.trim().is_empty() {
-        return Err("分类不能为空".into());
-    }
-    let pool = database_pool(&app).await?;
-    let result =
-        sqlx::query("UPDATE items SET category=? WHERE id IN (SELECT value FROM json_each(?))")
-            .bind(category)
-            .bind(serde_json::to_string(&ids).map_err(|error| error.to_string())?)
-            .execute(&pool)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-    pool.close().await;
-    result
-}
-
-#[tauri::command]
-async fn set_items_deleted(
-    app: tauri::AppHandle,
-    ids: Vec<String>,
-    deleted_at: Option<i64>,
-) -> Result<(), String> {
-    validate_ids(&ids)?;
-    if deleted_at.is_some_and(|value| value < 0) {
-        return Err("删除时间无效".into());
-    }
-    let pool = database_pool(&app).await?;
-    let result =
-        sqlx::query("UPDATE items SET deleted_at=? WHERE id IN (SELECT value FROM json_each(?))")
-            .bind(deleted_at)
-            .bind(serde_json::to_string(&ids).map_err(|error| error.to_string())?)
-            .execute(&pool)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string());
-    pool.close().await;
-    result
-}
-
-#[tauri::command]
-async fn permanently_delete_items(
-    app: tauri::AppHandle,
-    ids: Option<Vec<String>>,
-) -> Result<(), String> {
-    if let Some(ids) = &ids {
-        validate_ids(ids)?;
-    }
-    let pool = database_pool(&app).await?;
-    let result = match ids {
-    Some(ids) => sqlx::query("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NOT NULL")
-      .bind(serde_json::to_string(&ids).map_err(|error| error.to_string())?).execute(&pool).await,
-    None => sqlx::query("DELETE FROM items WHERE deleted_at IS NOT NULL").execute(&pool).await,
-  }.map(|_| ()).map_err(|error| error.to_string());
     pool.close().await;
     result
 }
@@ -794,6 +828,7 @@ async fn permanently_delete_items(
 mod tests {
     use super::{
         migrations, MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6,
+        MIGRATION_7,
     };
     use futures_core::future::BoxFuture;
     use serde_json::json;
@@ -838,6 +873,7 @@ mod tests {
         sqlx::raw_sql(MIGRATION_4).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_5).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_6).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_7).execute(&pool).await.unwrap();
         let valid = json!({"items":[{"id":"original","name":"test","category":"test","purchaseCents":100,"purchaseDate":"2026-01-01","status":"in_stock","tags":[],"createdAt":1}]});
         super::commit_in_pool(&pool, &valid).await.unwrap();
         assert!(
@@ -904,8 +940,10 @@ mod tests {
         sqlx::raw_sql(MIGRATION_1).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_2).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_3).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_4).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_5).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_6).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_7).execute(&pool).await.unwrap();
         let base = json!({
           "id":"pictured", "name":"带图商品", "category":"鞋", "purchaseCents":100,
           "purchaseDate":"2026-01-01", "status":"in_stock", "tags":[], "createdAt":1
@@ -1012,7 +1050,7 @@ mod tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
         migrator.run(&pool).await.unwrap();
         let mut changed = migrations();
         changed[1].sql = "SELECT 1;";
@@ -1043,9 +1081,10 @@ mod tests {
         sqlx::raw_sql(MIGRATION_1).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_2).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_3).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_4).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_5).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_6).execute(&pool).await.unwrap();
-        sqlx::raw_sql(MIGRATION_4).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_7).execute(&pool).await.unwrap();
         let original = json!({
           "id":"stock-item", "name":"库存商品", "category":"鞋", "purchaseCents":100,
           "quantity":1, "purchaseDate":"2026-01-01", "status":"in_stock", "tags":[], "createdAt":1
@@ -1086,6 +1125,7 @@ mod tests {
             MIGRATION_4,
             MIGRATION_5,
             MIGRATION_6,
+            MIGRATION_7,
         ] {
             sqlx::raw_sql(migration).execute(&pool).await.unwrap();
         }
@@ -1135,6 +1175,7 @@ mod tests {
             MIGRATION_4,
             MIGRATION_5,
             MIGRATION_6,
+            MIGRATION_7,
         ] {
             sqlx::raw_sql(migration).execute(&pool).await.unwrap();
         }
@@ -1176,6 +1217,7 @@ mod tests {
             MIGRATION_4,
             MIGRATION_5,
             MIGRATION_6,
+            MIGRATION_7,
         ] {
             sqlx::raw_sql(migration).execute(&pool).await.unwrap();
         }
@@ -1212,6 +1254,7 @@ mod tests {
         }
         sqlx::query("INSERT INTO items(id,name,category,purchase_cents,quantity,purchase_date,status,sale_cents,platform_fee_cents,sale_date,payment_status,received_cents,received_date,tags_json,created_at) VALUES('paid','已到账','鞋',40000,1,'2026-10-13','sold',45000,1000,'2026-10-18','received',43000,'2026-10-23','[]',1)").execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_6).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_7).execute(&pool).await.unwrap();
         let row = sqlx::query("SELECT payment_status,received_cents,received_date,settlement_expected_cents,settlement_reason FROM items WHERE id='paid'").fetch_one(&pool).await.unwrap();
         assert_eq!(row.get::<String, _>("payment_status"), "received");
         assert_eq!(row.get::<i64, _>("received_cents"), 43000);
@@ -1280,6 +1323,7 @@ mod tests {
         sqlx::query("INSERT INTO items(id,name,category,purchase_cents,purchase_date,status,sale_cents,sale_date,tags_json,created_at) VALUES('old','旧交易','鞋',40000,'2026-10-13','sold',45000,'2026-10-18','[]',1)").execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_5).execute(&pool).await.unwrap();
         sqlx::raw_sql(MIGRATION_6).execute(&pool).await.unwrap();
+        sqlx::raw_sql(MIGRATION_7).execute(&pool).await.unwrap();
         let row = sqlx::query(
             "SELECT payment_status,received_date,received_cents FROM items WHERE id='old'",
         )
@@ -1317,5 +1361,119 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn upgrade_and_atomic_multi_batch_sale() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mut previous = migrations();
+        previous.pop();
+        Migrator::new(PluginCompatibleMigrationSource(previous))
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("INSERT INTO items(id,name,category,purchase_cents,quantity,purchase_date,status,tags_json,created_at,image_data) VALUES('A','a','c',40000,2,'2026-10-01','in_stock','[]',1,'data:image/png;base64,abc'),('B','b','c',36000,2,'2026-10-19','in_stock','[]',2,NULL)").execute(&pool).await.unwrap();
+        let migration = Migrator::new(PluginCompatibleMigrationSource(migrations()))
+            .await
+            .unwrap();
+        migration.run(&pool).await.unwrap();
+        let mut updates = vec![];
+        let mut moves = vec![];
+        for (id, cost, qty, fee) in [("A", 40000, 2, 4501), ("B", 36000, 1, 2250)] {
+            let mut row = json!({"id":id,"name":"a","category":"c","purchaseCents":cost,"purchaseDate":if id=="A"{"2026-10-01"}else{"2026-10-19"},"quantity":qty,"status":"in_stock","tags":[],"createdAt":1,"productId":"p","batchId":id});
+            if id == "B" {
+                updates.push(row.clone());
+                row["id"] = json!("B1");
+            }
+            let mid = format!("log-{id}");
+            row.as_object_mut().unwrap().extend(json!({"orderId":"ord","externalOrderNo":"00001234","saleLineId":mid,"status":"sold","paymentStatus":"pending","saleDate":"2026-10-20","saleCents":qty*45004,"shippingCents":0,"otherFeeCents":0,"platformFeeCents":fee}).as_object().unwrap().clone());
+            updates.push(row);
+            moves.push(json!({"id":mid,"orderId":"ord","itemId":id,"kind":"partial_sale","quantityBefore":2,"quantityAfter":2-qty,"quantityDelta":-qty,"unitCents":45004,"shippingCents":0,"platformFeeValue":fee,"otherFeeCents":0,"createdAt":1}));
+        }
+        let sale = json!({"expectedVersion":0,"itemUpdates":updates,"appendMovements":moves});
+        let mut conflict = sale.clone();
+        conflict["appendMovements"][1]["quantityBefore"] = json!(3);
+        conflict["appendMovements"][1]["quantityAfter"] = json!(2);
+        assert!(super::commit_in_pool(&pool, &conflict).await.is_err());
+        sqlx::raw_sql("CREATE TRIGGER fail_second BEFORE INSERT ON inventory_movements WHEN NEW.item_id='B' BEGIN SELECT RAISE(ABORT,'failed'); END;").execute(&pool).await.unwrap();
+        assert!(super::commit_in_pool(&pool, &sale).await.is_err());
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM items WHERE status='in_stock' AND quantity=2 AND batch_id IS NULL").fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 2);
+        sqlx::raw_sql("DROP TRIGGER fail_second")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::commit_in_pool(&pool, &sale).await.unwrap();
+        assert!(super::commit_in_pool(&pool, &sale).await.is_err());
+        let mut paid = vec![updates[0].clone(), updates[2].clone()];
+        for (n, i) in paid.iter_mut().enumerate() {
+            i.as_object_mut().unwrap().extend(json!({"receiptId":"r","receiptTotalCents":128261,"receiptQuantity":3,"paymentStatus":"received","receivedDate":"2026-11-02","receivedCents":if n==0{85507}else{42754}}).as_object().unwrap().clone());
+        }
+        let receipt = json!({"expectedVersion":1,"itemUpdates":paid});
+        sqlx::raw_sql("CREATE TRIGGER fail_receipt BEFORE UPDATE OF receipt_id ON items WHEN NEW.id='B1' BEGIN SELECT RAISE(ABORT,'failed'); END;").execute(&pool).await.unwrap();
+        assert!(super::commit_in_pool(&pool, &receipt).await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM items WHERE receipt_id IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        sqlx::raw_sql("DROP TRIGGER fail_receipt")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::commit_in_pool(&pool, &receipt).await.unwrap();
+        migration.run(&pool).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT SUM(received_cents) FROM items WHERE receipt_id='r' AND external_order_no='00001234' AND order_id='ord'").fetch_one(&pool).await.unwrap(),128261);
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT image_data FROM items WHERE id='A'")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "data:image/png;base64,abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_empty_restore_requires_revision_and_same_transaction() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        Migrator::new(PluginCompatibleMigrationSource(migrations()))
+            .await
+            .unwrap()
+            .run(&pool)
+            .await
+            .unwrap();
+        let data = json!({"items":[{"id":"a","name":"a","category":"c","purchaseCents":1,"quantity":1,"purchaseDate":"2026-01-01","status":"in_stock","tags":[],"createdAt":1}],"expectedVersion":0});
+        super::commit_in_pool(&pool, &data).await.unwrap();
+        for invalid in [
+            json!({"clearItems":true}),
+            json!({"expectedVersion":0,"clearItems":true}),
+            json!({"expectedVersion":1,"items":[]}),
+        ] {
+            assert!(super::commit_in_pool(&pool, &invalid).await.is_err());
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM items")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        super::commit_in_pool(
+            &pool,
+            &json!({"expectedVersion":1,"clearItems":true,"inventoryMovements":[]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM items")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
     }
 }

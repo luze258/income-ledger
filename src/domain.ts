@@ -49,8 +49,28 @@ export type SaleCalculationInput = {
   otherFeeMode?: 'per_order' | 'per_unit';
 };
 
+export function safeInteger(value: number) {
+  if (!Number.isSafeInteger(value)) throw new RangeError('金额或数量超出安全范围');
+  return value;
+}
+export function proportion(amount: number, part: number, total: number) {
+  if ([amount, part, total].some((n) => !Number.isSafeInteger(n) || n < 0) || !total)
+    throw new RangeError('分摊金额或数量无效');
+  return safeInteger(Number((BigInt(amount) * BigInt(part) + BigInt(total) / 2n) / BigInt(total)));
+}
+
 /** 统一全量售出与部分售出的总额、费用和净收益口径。 */
 export function calculateSale(input: SaleCalculationInput) {
+  for (const n of [
+    input.quantity,
+    input.unitSaleCents,
+    input.unitPurchaseCents,
+    input.shippingCents,
+    input.otherFeeCents,
+    input.platformFeeValue,
+  ])
+    if (safeInteger(n) < 0) throw new Error('金额和数量不能为负');
+  if (!input.quantity) throw new Error('请输入有效数量');
   const shippingTotal =
     input.shippingCents * (input.shippingMode === 'per_unit' ? input.quantity : 1);
   const otherFeeTotal =
@@ -58,8 +78,15 @@ export function calculateSale(input: SaleCalculationInput) {
   const saleCents = input.unitSaleCents * input.quantity;
   const platformFeeCents =
     input.platformFeeMode === 'percent'
-      ? Math.round((saleCents * input.platformFeeValue) / 10_000)
+      ? proportion(saleCents, input.platformFeeValue, 10000)
       : input.platformFeeValue;
+  [
+    saleCents,
+    shippingTotal,
+    otherFeeTotal,
+    input.unitPurchaseCents * input.quantity,
+    input.unitPurchaseCents * input.quantity + shippingTotal + otherFeeTotal + platformFeeCents,
+  ].forEach(safeInteger);
   return {
     saleCents,
     shippingCents: shippingTotal,
@@ -105,7 +132,7 @@ export function calculateSaleFromForm(input: SaleFormCalculationInput) {
   });
 }
 
-function percentageToBasisPoints(value: string) {
+export function percentageToBasisPoints(value: string) {
   const normalized = value.trim();
   if (!/^\d+(\.\d{1,2})?$/.test(normalized)) throw new Error(`比例“${value}”不正确`);
   const result = Math.round(Number(normalized) * 100);

@@ -1,3 +1,11 @@
+import {
+  batchLabel,
+  receiptGroup,
+  receive,
+  reverseReceipt,
+  returnedStock,
+  type Selection,
+} from '../orders';
 import { Pagination } from './Pagination';
 import { loadItemImage } from '../storage';
 import { useEffect, useState } from 'react';
@@ -12,7 +20,7 @@ import {
   paymentStatus,
   outstandingPrincipal,
   turnoverDays,
-  splitReceipt,
+  occupiedLabel,
 } from '../finance';
 import { AsyncButton } from '../actions';
 import { Modal } from './Modal';
@@ -45,6 +53,7 @@ export function FinancePanel({
   items,
   finance,
   onSave,
+  onDetails,
   initialAfterFilter = 'all',
   view = 'all',
   filter = 'pending',
@@ -56,6 +65,7 @@ export function FinancePanel({
   onOpenInventory,
 }: {
   view?: 'all' | 'overview' | 'receipts' | 'afterSales';
+  onDetails?: (i: Item) => void;
   initialAfterFilter?: 'all' | 'waiting';
   filter?: 'pending' | 'received' | 'unreconciled' | 'historical';
   onFilter?: (value: 'pending' | 'received' | 'unreconciled' | 'historical') => void;
@@ -91,7 +101,8 @@ export function FinancePanel({
     if (receiptTarget) setReceipt(receiptTarget);
   }, [receiptTarget]);
   const match = (item: Item) =>
-    `${item.name} ${item.platform ?? ''}`
+    [item.name, item.platform, item.orderId, item.externalOrderNo, item.receiptId, item.batchId]
+      .join(' ')
       .toLocaleLowerCase('zh-CN')
       .includes(query.trim().toLocaleLowerCase('zh-CN'));
   const activeItems = items.filter((item) => !item.deletedAt);
@@ -120,10 +131,61 @@ export function FinancePanel({
           : record.kind === afterFilter))
     );
   });
-  const total = view === 'afterSales' ? afterRows.length : filteredReceipts.length;
+  function byOrder(rows: Item[]) {
+    const groups = new Map<string, Item[]>();
+    for (const row of rows) {
+      const key = row.orderId ? 'order:' + row.orderId : 'row:' + row.id;
+      const group = groups.get(key) ?? [];
+      group.push(row);
+      groups.set(key, group);
+    }
+    return [...groups.values()];
+  }
+  const total = view === 'afterSales' ? afterRows.length : byOrder(filteredReceipts).length;
   const safePage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
   const slice = <T,>(rows: T[]) => rows.slice((safePage - 1) * pageSize, safePage * pageSize);
-  const receiptRows = (rows: Item[]) => (view === 'all' ? rows : slice(rows.filter(match)));
+  const receiptRows = (rows: Item[]) =>
+    view === 'all' ? rows : slice(byOrder(rows.filter(match))).flat();
+  function grouped(rows: Item[], render: (item: Item) => React.ReactNode) {
+    return byOrder(receiptRows(rows)).map((group) => {
+      const first = group[0];
+      if (!first.orderId) return render(first);
+      const order = activeItems.filter((i) => i.orderId === first.orderId);
+      const waiting = order.filter((i) => i.paymentStatus === 'pending');
+      const paid = order.filter((i) => i.receiptId);
+      return (
+        <div className="batch-card receipt-order" key={first.orderId}>
+          <b>
+            订单 {first.orderId.slice(-8)} · {first.platform || '未填平台'} ·{' '}
+            {first.externalOrderNo || '无平台单号'}
+          </b>
+          <small>
+            待收 {waiting.reduce((s, i) => s + (i.quantity ?? 1), 0)} 件 · 预计待收{' '}
+            {money(waiting.reduce((s, i) => s + outstandingReceipt(i, finance), 0))} · 到账{' '}
+            {new Set(paid.map((i) => i.receiptId)).size} 笔 · 实收{' '}
+            {money(paid.reduce((s, i) => s + i.receivedCents!, 0))}
+          </small>
+          {group.map(render)}
+        </div>
+      );
+    });
+  }
+  function trace(i: Item) {
+    if (!i.orderId && !i.receiptId) return null;
+    return (
+      <div className="trade-trace">
+        <small>
+          {i.batchId ? batchLabel(i) : '批次未知'} · {money(i.purchaseCents)}/件{' '}
+          {i.receiptId ? ' · 到账 ' + i.receiptId.slice(-8) : ''}
+        </small>
+        {onDetails && (
+          <AsyncButton className="outline" onClick={() => onDetails(i)}>
+            查看详情
+          </AsyncButton>
+        )}
+      </div>
+    );
+  }
   const closeReceipt = () => {
     setReceipt(null);
     onReceiptHandled?.();
@@ -151,27 +213,8 @@ export function FinancePanel({
       throw new Error('收回日期不能早于售后日期');
     const item = items.find((i) => i.id === recovery.itemId);
     if (!item) throw new Error('原商品不存在');
-    const returnedItemId = crypto.randomUUID();
-    const returned: Item = {
-      ...item,
-      id: returnedItemId,
-      quantity: recovery.quantity,
-      status: 'in_stock',
-      paymentStatus: undefined,
-      saleCents: undefined,
-      saleDate: undefined,
-      shippingCents: undefined,
-      platformFeeCents: undefined,
-      otherFeeCents: undefined,
-      receivedDate: undefined,
-      receivedCents: undefined,
-      settlementExpectedCents: undefined,
-      settlementReason: undefined,
-      deletedAt: undefined,
-      note: `售后退回：${recovery.reason}`,
-      imageData: await loadItemImage(item.id),
-      createdAt: Date.now(),
-    };
+    const returned = returnedStock({ ...item, imageData: await loadItemImage(item.id) }, recovery);
+    const returnedItemId = returned.id;
     await onSave(
       {
         ...finance,
@@ -253,9 +296,7 @@ export function FinancePanel({
             · 营运本金上限 {money(finance.capitalLimitCents)}
           </p>
           <p role="status">
-            {overdue.length
-              ? `购入超过15天仍占用本金：${overdue.length}条（未售库存及待回款）。`
-              : ''}
+            {overdue.length ? `占用超过 15 天：${overdue.length}条（未售库存及待回款）。` : ''}
             {oldStock.length ? `库存超过30天：${oldStock.length}条。` : ''}
             {summary.occupied > finance.capitalLimitCents ? '总占用本金超过上限。' : ''}
             {summary.unreconciled.length
@@ -267,7 +308,7 @@ export function FinancePanel({
             summary.occupied <= finance.capitalLimitCents
               ? '当前没有资金周转提醒。'
               : ''}{' '}
-            提醒不会阻止记录交易。
+            付款日起算，缺失时按购入日估算。提醒不会阻止记录交易。
           </p>
           <div className="page-actions">
             {onOpenReceipts && (
@@ -277,7 +318,7 @@ export function FinancePanel({
             )}
             {onOpenInventory && (
               <AsyncButton className="outline" onClick={onOpenInventory}>
-                查看超过15天的占用记录
+                查看占用超过 15 天的明细
               </AsyncButton>
             )}
             {onOpenReceipts && summary.unreconciled.length > 0 && (
@@ -317,7 +358,7 @@ export function FinancePanel({
               <input
                 className="page-search"
                 aria-label="搜索回款记录"
-                placeholder="搜索商品名称或平台"
+                placeholder="搜索名称、平台、订单号或批次"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
@@ -327,9 +368,9 @@ export function FinancePanel({
             <>
               <h2>新业务待回款 · {summary.pending.length} 条</h2>
               <p>
-                历史交易请核对流水后确认，到账日期不会自动补填。每条售出可分别到账；同一笔只有部分到账时，填写本次到账数量，系统拆分记录。
+                按订单选择本次到账的批次和件数。一次保存对应一笔到账。未关联的历史交易单独核对。
               </p>
-              {receiptRows(summary.pending).map((i) => (
+              {grouped(summary.pending, (i) => (
                 <div className="row" key={i.id}>
                   <div className="grow">
                     <b>
@@ -339,9 +380,10 @@ export function FinancePanel({
                       {paymentStatus(i) === 'historical' ? '历史回款待确认' : '待回款'} · 卖出{' '}
                       {i.saleDate} · 等待 {elapsedDays(i.saleDate ?? i.purchaseDate)}天 ·{' '}
                       {outstandingPrincipal(i, finance) > 0
-                        ? `本金已占用 ${turnoverDays(i)}天`
+                        ? `本金已占用 ${turnoverDays(i)}天 · ${occupiedLabel(i)}`
                         : '当前未占用本金'}
                     </small>
+                    {trace(i)}
                   </div>
                   <span>预计到账 {money(outstandingReceipt(i, finance))}</span>
                   <span>本金 {money(outstandingPrincipal(i, finance))}</span>
@@ -383,13 +425,14 @@ export function FinancePanel({
           {(view === 'all' || filter === 'unreconciled') && (
             <>
               <h3>结算差额待核对 · {summary.unreconciled.length} 条</h3>
-              {receiptRows(summary.unreconciled).map((i) => (
+              {grouped(summary.unreconciled, (i) => (
                 <div className="row" key={i.id}>
                   <div className="grow">
                     <b>
                       {i.name} · 已到账 {i.receivedDate}
                     </b>
-                    <SettlementDetails item={i} finance={finance} />
+                    {trace(i)}
+                    <SettlementDetails item={i} items={items} finance={finance} />
                   </div>
                   <AsyncButton className="outline" onClick={() => setReceipt(i)}>
                     核对结算差额
@@ -400,16 +443,17 @@ export function FinancePanel({
           )}
           {view === 'receipts' && filter === 'received' && (
             <>
-              <h2>已回款记录 · {received.length} 条</h2>
-              {receiptRows(received).map((item) => (
+              <h2>已回款记录 · {received.length} 条明细</h2>
+              {grouped(received, (item) => (
                 <div className="row" key={item.id}>
                   <div className="grow">
                     <b>{item.name}</b>
                     <small>
                       {item.receivedDate} · 已到账 {money(item.receivedCents ?? 0)} · 周转{' '}
-                      {turnoverDays(item)}天
+                      {turnoverDays(item)}天 · {occupiedLabel(item)}
                     </small>
-                    <SettlementDetails item={item} finance={finance} />
+                    {trace(item)}
+                    <SettlementDetails item={item} items={items} finance={finance} />
                   </div>
                   <AsyncButton className="outline" onClick={() => setReceipt(item)}>
                     核对回款
@@ -456,14 +500,16 @@ export function FinancePanel({
                 <option value="">选择商品</option>
                 {activeItems
                   .filter((item) =>
-                    item.name
+                    [item.name, item.batchId, item.orderId, item.externalOrderNo]
+                      .join(' ')
                       .toLocaleLowerCase('zh-CN')
                       .includes(itemSearch.trim().toLocaleLowerCase('zh-CN')),
                   )
                   .map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name} · {item.status === 'sold' ? `已售 ${item.saleDate}` : '库存中'} ·{' '}
-                      {item.quantity ?? 1}件 · {item.id.slice(-6)}
+                      {item.quantity ?? 1}件 · {item.batchId ? batchLabel(item) : '原批未知'} ·{' '}
+                      {money(item.purchaseCents)} · {item.externalOrderNo} · {item.id.slice(-6)}
                     </option>
                   ))}
               </select>
@@ -512,6 +558,22 @@ export function FinancePanel({
                     : ''}
                 </small>
               </div>
+              {onDetails && (
+                <AsyncButton
+                  className="outline"
+                  onClick={() => onDetails(items.find((i) => i.id === a.itemId)!)}
+                >
+                  原明细
+                </AsyncButton>
+              )}
+              {onDetails && a.returnedItemId && (
+                <AsyncButton
+                  className="outline"
+                  onClick={() => onDetails(items.find((i) => i.id === a.returnedItemId)!)}
+                >
+                  退回商品
+                </AsyncButton>
+              )}
               {a.kind === 'return' && !a.recoveredDate && (
                 <AsyncButton
                   className="outline"
@@ -542,11 +604,10 @@ export function FinancePanel({
       {receipt && (
         <ReceiptModal
           item={receipt}
-          expected={receiptReconciliation(receipt, finance).expectedCents}
+          items={items}
+          finance={finance}
           onClose={closeReceipt}
           onSave={async (updates) => {
-            if (updates.length > 1 && finance.afterSales.some((a) => a.itemId === receipt.id))
-              throw new Error('该交易已有售后记录，请先按整条交易核对回款');
             await onSave(finance, updates);
             closeReceipt();
             notify('回款记录已保存');
@@ -577,12 +638,21 @@ export function FinancePanel({
   );
 }
 
-function SettlementDetails({ item, finance }: { item: Item; finance: FinanceState }) {
-  const reconciliation = receiptReconciliation(item, finance);
+function SettlementDetails({
+  item,
+  items,
+  finance,
+}: {
+  item: Item;
+  items: Item[];
+  finance: FinanceState;
+}) {
+  const reconciliation = receiptReconciliation(item, finance, items);
   return (
     <small>
-      预计结算 {money(reconciliation.expectedCents)} · 实际到账 {money(item.receivedCents ?? 0)} ·
-      差额（实际－预计）{money(reconciliation.differenceCents)} ·
+      整笔预计结算 {money(reconciliation.expectedCents)} · 实际到账{' '}
+      {money(item.receiptTotalCents ?? item.receivedCents ?? 0)} · 差额（实际－预计）
+      {money(reconciliation.differenceCents)} ·
       {reconciliation.status === 'pending'
         ? '待核对'
         : reconciliation.status === 'matched'
@@ -595,111 +665,151 @@ function SettlementDetails({ item, finance }: { item: Item; finance: FinanceStat
 
 function ReceiptModal({
   item,
-  expected,
+  items,
+  finance,
   onClose,
   onSave,
 }: {
   item: Item;
-  expected: number;
+  items: Item[];
+  finance: FinanceState;
   onClose: () => void;
   onSave: (items: Item[]) => Promise<void>;
 }) {
-  const [status, setStatus] = useState<'pending' | 'received' | 'historical'>('received');
+  const group = receiptGroup(items, item);
+  const editing = paymentStatus(item) === 'received';
+  const [status, setStatus] = useState('received');
   const [date, setDate] = useState(item.receivedDate ?? dateKey());
-  const [amount, setAmount] = useState(centsToYuan(item.receivedCents ?? expected));
-  const [quantity, setQuantity] = useState(String(item.quantity ?? 1));
+  const [amount, setAmount] = useState(
+    editing ? centsToYuan(item.receiptTotalCents ?? item.receivedCents) : '',
+  );
   const [reason, setReason] = useState(item.settlementReason ?? '');
-  const total = item.quantity ?? 1;
-  const expectedForQuantity = (q: number) =>
-    q === total
-      ? expected
-      : Math.max(
-          0,
-          Math.round(((item.saleCents ?? 0) * q) / total) -
-            Math.round(((item.platformFeeCents ?? 0) * q) / total),
-        );
-  const selectedExpected = expectedForQuantity(Number(quantity));
-  let difference: number | undefined;
+  const [selection, setSelection] = useState<Selection>(() =>
+    Object.fromEntries(
+      group.filter((i) => editing || i.id === item.id).map((i) => [i.id, i.quantity ?? 1]),
+    ),
+  );
+  const change = (i: Item, n?: number) => {
+    const next = { ...selection };
+    if (n == null) delete next[i.id];
+    else next[i.id] = n;
+    setSelection(next);
+    setAmount('');
+  };
+  const calculate = (rows: Item[]) =>
+    receive(
+      rows,
+      selection,
+      finance,
+      date,
+      amount.trim() ? yuanToCents(amount) : undefined,
+      reason,
+    );
+  let result: ReturnType<typeof receive> | undefined,
+    error = '';
   try {
-    difference = yuanToCents(amount) - selectedExpected;
-  } catch {
-    /* 提交时校验。 */
+    result = calculate(group);
+  } catch (e) {
+    error = String(e);
   }
   async function submit() {
-    const q = Number(quantity),
-      total = item.quantity ?? 1;
-    if (!Number.isSafeInteger(q) || q < 1 || q > total) throw new Error('到账数量超出本条售出数量');
-    if (status !== 'received') {
-      await onSave([
-        {
-          ...item,
-          paymentStatus: status,
-          receivedDate: undefined,
-          receivedCents: undefined,
-          settlementExpectedCents: undefined,
-          settlementReason: undefined,
-        },
-      ]);
-      return;
-    }
-    await onSave(
-      splitReceipt(
-        { ...item, imageData: await loadItemImage(item.id) },
-        q,
-        yuanToCents(amount),
-        date,
-        crypto.randomUUID(),
-        reason,
+    if (status === 'pending') return onSave(reverseReceipt(items, item));
+    const rows = await Promise.all(
+      group.map(async (i) =>
+        selection[i.id] && selection[i.id] < (i.quantity ?? 1)
+          ? { ...i, imageData: await loadItemImage(i.id) }
+          : i,
       ),
     );
+    await onSave(calculate(rows).updates);
   }
   return (
-    <Modal title={`回款 · ${item.name}`} onClose={onClose}>
-      <label>
-        回款状态
-        <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)}>
-          <option value="pending">待回款</option>
-          <option value="received">已到账</option>
-          {paymentStatus(item) === 'historical' && (
-            <option value="historical">历史回款待确认</option>
-          )}
-        </select>
-      </label>
+    <Modal title={'回款 · ' + item.name} onClose={onClose}>
+      <div className="batch-card">
+        <b>{item.orderId ? '订单 ' + item.orderId : '未关联历史交易'}</b>
+        <small>
+          {item.platform || '未填平台'} · {item.externalOrderNo || '无平台单号'} · 卖出{' '}
+          {item.saleDate}
+        </small>
+        {editing && <small>整笔更正或撤销 · {item.receiptId || '历史到账'}</small>}
+      </div>
+      {(editing || paymentStatus(item) === 'historical') && (
+        <label>
+          回款状态
+          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="received">已到账</option>
+            <option value="pending">{editing ? '撤销整笔到账，转为待回款' : '确认仍待回款'}</option>
+          </select>
+        </label>
+      )}
       {status === 'received' && (
         <>
-          <Input
-            label="本次到账商品数量"
-            value={quantity}
-            onChange={(q) => {
-              setQuantity(q);
-              setAmount(centsToYuan(expectedForQuantity(Number(q))));
-            }}
-          />
-          <Input label="实际到账日期" type="date" value={date} onChange={setDate} />
-          <Input label="实际到账金额（元）" value={amount} onChange={setAmount} />
-          <p>
-            预计结算 {Number.isFinite(selectedExpected) ? money(selectedExpected) : '数量无效'} ·
-            差额（实际－预计）
-            {difference == null || !Number.isFinite(difference)
-              ? '待填写有效金额'
-              : money(difference)}{' '}
-            ·{difference === 0 ? '金额一致' : reason.trim() ? '差额已说明' : '待核对'}
-          </p>
+          {group.map((i) => (
+            <div className="allocation" key={i.id}>
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={editing}
+                  checked={selection[i.id] != null}
+                  onChange={(e) => change(i, e.target.checked ? (i.quantity ?? 1) : undefined)}
+                />
+                {i.batchId ? batchLabel(i) : '历史明细'} · {i.channel || '渠道未填'} ·{' '}
+                {money(i.purchaseCents)}/件 · 共 {i.quantity ?? 1} 件
+              </label>
+              <label>
+                本次到账商品数量
+                <input
+                  type="number"
+                  min={1}
+                  max={i.quantity ?? 1}
+                  value={selection[i.id] ?? ''}
+                  disabled={editing || selection[i.id] == null}
+                  onChange={(e) => change(i, Number(e.target.value))}
+                />
+              </label>
+            </div>
+          ))}
+          <div className="two">
+            <Input label="实际到账日期" type="date" value={date} onChange={setDate} />
+            <label>
+              实际到账金额（元）
+              <input
+                inputMode="decimal"
+                placeholder={result ? '默认 ' + centsToYuan(result.expected) : '按实际填写'}
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+              />
+            </label>
+          </div>
+          {result ? (
+            <div className="batch-card trade-preview" aria-live="polite">
+              <b>
+                预计结算 {money(result.expected)} · 实收 {money(result.actual)} · 差额{' '}
+                {money(result.difference)}
+              </b>
+              {result.lines.map((line, n) => (
+                <small key={n}>
+                  {line.batchId ? batchLabel(line) : '历史明细'} · {line.quantity ?? 1} 件 · 预计{' '}
+                  {money(result!.weights[n])} · 分配实收 {money(line.receivedCents!)}
+                </small>
+              ))}
+              {result.difference !== 0 && !reason.trim() && (
+                <span>此笔差额待核对，暂不计入已确认收益。</span>
+              )}
+            </div>
+          ) : (
+            <p role="alert">{error}</p>
+          )}
           <Input
             label="结算差额原因（留空表示待核对）"
             type="text"
             value={reason}
             onChange={setReason}
           />
-          <p>
-            差额原因可填写平台调整或新增费用等核对结果；留空可保存真实到账，但该笔收益暂不计入已确认回款收益。
-          </p>
-          <p>
-            到账金额为平台结算额，已扣平台费用。邮费与其他费用在收益中另扣。按真实流水填写；退款若已包含在到账额中，请在售后记录勾选“退款已从实际到账额中扣除”。
-          </p>
+          <small>留空金额按预计结算。平台直接扣除的退款请在售后中勾选，邮费及其他费用另计。</small>
         </>
       )}
-      <AsyncButton className="primary" onClick={submit}>
+      <AsyncButton className="primary full" onClick={submit}>
         保存回款
       </AsyncButton>
     </Modal>
@@ -771,6 +881,10 @@ function AfterSaleModal({
   }
   return (
     <Modal title={`售后 · ${item.name}`} onClose={onClose}>
+      <p>
+        {item.batchId ? batchLabel(item) : '批次未知'} · 进价 {money(item.purchaseCents)} ·{' '}
+        {item.externalOrderNo}
+      </p>
       <label>
         类型
         <select value={kind} onChange={(e) => setKind(e.target.value as AfterSale['kind'])}>

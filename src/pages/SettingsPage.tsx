@@ -178,7 +178,7 @@ export function SettingsPage({
           : kind === 'csv'
             ? parseCsvItems(await file.text())
             : parseJsonItems(await file.text());
-      onPreview(buildImportPreview(kind, kind === 'json' ? 'replace' : 'merge', parsed, items));
+      onPreview(buildImportPreview(kind, parsed.backup ? 'replace' : 'merge', parsed, items));
     } catch (error) {
       notify(`读取失败：${error instanceof Error ? error.message : '文件格式不正确'}`);
     } finally {

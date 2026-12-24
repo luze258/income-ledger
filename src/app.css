@@ -1558,3 +1558,123 @@
   color: var(--muted);
   border-color: var(--control-line);
 }
+
+/* 采购批次和整单预览 */
+.ledger-app .batch-group {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.ledger-app .batch-group > summary {
+  cursor: pointer;
+  padding: 8px 2px;
+  font-variant-numeric: tabular-nums;
+}
+.ledger-app .batch-group[open] > summary {
+  color: var(--accent-ink);
+}
+.ledger-app .batch-card,
+.ledger-app .trade-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.ledger-app .batch-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+  margin: 10px 0;
+  line-height: 1.55;
+}
+.ledger-app .trade-preview {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-variant-numeric: tabular-nums;
+}
+.ledger-app .trade-actions,
+.ledger-app .trade-trace {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.ledger-app .trade-actions {
+  align-items: end;
+}
+.ledger-app .trade-actions input {
+  max-width: 120px;
+}
+.ledger-app .trade-counts {
+  padding: 7px 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.65;
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+.ledger-app .allocation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 126px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.ledger-app .allocation label:first-child {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  line-height: 1.6;
+}
+.ledger-app .allocation input[type='checkbox'] {
+  flex: none;
+  inline-size: 17px;
+  block-size: 17px;
+}
+.ledger-app .batch-card button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 34px;
+}
+.ledger-app .trade-fields:disabled input {
+  opacity: 0.72;
+}
+@media (max-width: 800px) {
+  .ledger-app .allocation {
+    grid-template-columns: minmax(0, 1fr) 108px;
+  }
+  .ledger-app .allocation small {
+    grid-column: 1/-1;
+  }
+}
+
+.ledger-app:has(.backdrop) .undo-bar {
+  display: none;
+}
+
+.ledger-app .receipt-order {
+  gap: 5px;
+}
+.ledger-app .receipt-order > b {
+  color: var(--accent-ink);
+}
+.ledger-app .receipt-order .row {
+  flex-wrap: wrap;
+  gap: 10px;
+  display: flex;
+}
+.ledger-app .receipt-order .row .grow {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.ledger-app .receipt-order .trade-trace button {
+  font-size: 12px;
+  min-height: 26px;
+  padding: 3px 7px;
+}

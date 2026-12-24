@@ -1,16 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { Boxes, Package, TrendingUp, Wallet } from 'lucide-react';
-import {
-  calculateSaleFromForm,
-  centsToYuan,
-  dateKey,
-  inventoryDays,
-  isDateKey,
-  money,
-  yuanToCents,
-} from '../domain';
-
+import { inventoryDays, money } from '../domain';
+import { productOf, batchLabel, orderedStock } from '../orders';
+import { occupiedLabel } from '../finance';
 import type { InventoryMovement, Item } from '../types';
 import { AsyncButton, useAction } from '../actions';
 import { Modal } from '../components/Modal';
@@ -21,7 +14,22 @@ import { useFeedback } from '../feedback';
 import { type LedgerPreferences } from '../preferences';
 
 import { Card, Title, Empty, FormInput } from '../components/Shared';
-import { SalePaymentFields, validatedSalePayment } from '../components/SalePaymentFields';
+type InventoryActions = { onSale: (item: Item) => void; onNewBatch: (item: Item) => void };
+function groups(items: Item[]) {
+  const map = new Map<string, Item[]>();
+  for (const i of items) {
+    const rows = map.get(productOf(i)) ?? [];
+    rows.push(i);
+    map.set(productOf(i), rows);
+  }
+  return [...map.values()].map((rows) => ({
+    rows,
+    first: rows[0],
+    quantity: rows.reduce((s, i) => s + (i.quantity ?? 1), 0),
+    cost: rows.reduce((s, i) => s + i.purchaseCents * (i.quantity ?? 1), 0),
+    days: Math.max(...rows.map((i) => inventoryDays(i))),
+  }));
+}
 
 export function InventoryPage({
   historyOnly,
@@ -31,15 +39,17 @@ export function InventoryPage({
   movements,
   onDetails,
   onInventoryChange,
+  onSale,
+  onNewBatch,
   onOpenProducts,
-}: {
+}: InventoryActions & {
   historyOnly: boolean;
   items: Item[];
   preferences: LedgerPreferences;
   pageSize: number;
   movements: InventoryMovement[];
   onDetails: (item: Item) => void;
-  onInventoryChange: (item: Item, movement: InventoryMovement, soldItem?: Item) => Promise<void>;
+  onInventoryChange: (item: Item, movement: InventoryMovement) => Promise<void>;
   onOpenProducts: () => void;
 }) {
   const inventory = items.filter((item) => item.status === 'in_stock');
@@ -48,7 +58,8 @@ export function InventoryPage({
     (sum, item) => sum + item.purchaseCents * (item.quantity ?? 1),
     0,
   );
-  const lowStock = inventory.filter((item) => (item.quantity ?? 1) <= 1);
+  const grouped = groups(inventory);
+  const lowStock = grouped.filter((g) => g.quantity <= 1);
   const stagnant = inventory
     .filter((item) => inventoryDays(item) >= preferences.stagnantDays)
     .sort((left, right) => inventoryDays(right) - inventoryDays(left));
@@ -58,10 +69,10 @@ export function InventoryPage({
   return (
     <div className="region-inventory">
       <div className="cards inventory-cards">
-        <Card title="库存商品" value={`${inventory.length} 条`} icon={<Package />} />
+        <Card title="库存商品" value={`${grouped.length} 款`} icon={<Package />} />
         <Card title="可售数量" value={`${totalQuantity} 件`} icon={<Boxes />} />
         <Card title="库存成本" value={money(totalCost)} icon={<Wallet />} />
-        <Card title="低库存（≤1件）" value={`${lowStock.length} 条`} icon={<TrendingUp />} />
+        <Card title="低库存（≤1件）" value={`${lowStock.length} 款`} icon={<TrendingUp />} />
       </div>
       <section className="panel inventory-overview">
         <Title title="库存概览" note="按单价 × 当前数量计算 · 库存成本不是亏损" />
@@ -96,6 +107,8 @@ export function InventoryPage({
       <InventoryList
         items={inventory}
         pageSize={pageSize}
+        onSale={onSale}
+        onNewBatch={onNewBatch}
         onInventoryChange={onInventoryChange}
         onDetails={onDetails}
       />
@@ -117,9 +130,9 @@ function InventoryHistory({
   const safePage = Math.min(page, Math.max(1, Math.ceil(movements.length / effectivePageSize)));
   const itemNames = new Map(items.map((item) => [item.id, item.name]));
   const labels: Record<InventoryMovement['kind'], string> = {
-    stock_in: '补货入库',
+    stock_in: '原批补录',
     adjustment: '盘点调整',
-    partial_sale: '部分售出',
+    partial_sale: '销售出库',
   };
   return (
     <section className="panel inventory-history region-inventory-history">
@@ -132,7 +145,10 @@ function InventoryHistory({
             <div className="grow">
               <b>{itemNames.get(movement.itemId) ?? '已删除商品'}</b>
               <small>
-                {labels[movement.kind]} · {new Date(movement.createdAt).toLocaleString('zh-CN')}
+                {movement.kind === 'stock_in' && movement.quantityBefore === 0
+                  ? '采购入库'
+                  : labels[movement.kind]}{' '}
+                · {new Date(movement.createdAt).toLocaleString('zh-CN')}
                 {movement.note ? ` · ${movement.note}` : ''}
               </small>
             </div>
@@ -160,11 +176,13 @@ function InventoryList({
   items,
   pageSize,
   onInventoryChange,
+  onSale,
+  onNewBatch,
   onDetails,
-}: {
+}: InventoryActions & {
   items: Item[];
   pageSize: number;
-  onInventoryChange: (item: Item, movement: InventoryMovement, soldItem?: Item) => Promise<void>;
+  onInventoryChange: (item: Item, movement: InventoryMovement) => Promise<void>;
   onDetails: (item: Item) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -174,31 +192,33 @@ function InventoryList({
   >('newest');
   const [page, setPage] = useState(1);
   const [adjusting, setAdjusting] = useState<Item | null>(null);
-  const [selling, setSelling] = useState<Item | null>(null);
+
   const categories = [...new Set(items.map((item) => item.category))].sort((left, right) =>
     left.localeCompare(right, 'zh-CN'),
   );
   const normalizedQuery = query.trim().toLocaleLowerCase('zh-CN');
   const list = useMemo(
     () =>
-      items
-        .filter(
-          (item) =>
-            (category === '全部分类' || item.category === category) &&
-            `${item.name} ${item.note ?? ''} ${item.tags.join(' ')}`
-              .toLocaleLowerCase('zh-CN')
-              .includes(normalizedQuery),
+      groups(items)
+        .filter((g) =>
+          g.rows.some(
+            (item) =>
+              (category === '全部分类' || item.category === category) &&
+              [item.name, item.note, item.channel, item.batchId, ...item.tags]
+                .join(' ')
+                .toLowerCase()
+                .includes(normalizedQuery),
+          ),
         )
-        .sort((left, right) => {
-          if (sort === 'quantityAsc') return (left.quantity ?? 1) - (right.quantity ?? 1);
-          if (sort === 'quantityDesc') return (right.quantity ?? 1) - (left.quantity ?? 1);
-          if (sort === 'costDesc')
-            return (
-              right.purchaseCents * (right.quantity ?? 1) -
-              left.purchaseCents * (left.quantity ?? 1)
-            );
-          if (sort === 'daysDesc') return inventoryDays(right) - inventoryDays(left);
-          return right.createdAt - left.createdAt;
+        .sort((a, b) => {
+          if (sort === 'quantityAsc') return a.quantity - b.quantity;
+          if (sort === 'quantityDesc') return b.quantity - a.quantity;
+          if (sort === 'costDesc') return b.cost - a.cost;
+          if (sort === 'daysDesc') return b.days - a.days;
+          return (
+            Math.max(...b.rows.map((i) => i.createdAt)) -
+            Math.max(...a.rows.map((i) => i.createdAt))
+          );
         }),
     [items, category, normalizedQuery, sort],
   );
@@ -211,11 +231,11 @@ function InventoryList({
 
   return (
     <section className="panel inventory-list region-inventory-list">
-      <Title title="库存明细" note={`${list.length} 条库存商品`} />
+      <Title title="库存明细" note={`${list.length} 款 · 展开查看批次`} />
       <div className="filter-toolbar inventory-filter-toolbar">
         <input
           aria-label="搜索库存"
-          placeholder="搜索名称、备注或标签"
+          placeholder="搜索名称、渠道、批次或标签"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -233,34 +253,46 @@ function InventoryList({
           <option value="daysDesc">库存天数从高到低</option>
         </select>
       </div>
-      {rows.map((item) => (
-        <div className="row" key={item.id}>
-          <Thumb item={item} />
-          <div className="grow">
-            <b>{item.name}</b>
-            <small>
-              {item.category} · 单价 {money(item.purchaseCents)} · 库存 {inventoryDays(item)} 天
-            </small>
+      {rows.map((g) => (
+        <details className="batch-group" key={productOf(g.first)}>
+          <summary>
+            <b>{g.first.name}</b> · {g.rows.length} 条库存 · {g.quantity} 件 · 成本 {money(g.cost)}
+          </summary>
+          <div className="trade-actions">
+            <AsyncButton className="outline" onClick={() => onNewBatch(g.first)}>
+              新增批次
+            </AsyncButton>
+            <AsyncButton
+              className="primary"
+              onClick={() => onSale(orderedStock(g.rows, g.first)[0])}
+            >
+              登记售出
+            </AsyncButton>
           </div>
-          <div className="inventory-row-amount">
-            <b>{item.quantity ?? 1} 件</b>
-            <small>成本 {money(item.purchaseCents * (item.quantity ?? 1))}</small>
-          </div>
-          <AsyncButton className="outline" onClick={() => onDetails(item)}>
-            详情
-          </AsyncButton>
-          <AsyncButton className="outline" onClick={() => setAdjusting(item)}>
-            调整库存
-          </AsyncButton>
-          <AsyncButton
-            className="outline"
-            disabled={(item.quantity ?? 1) < 2}
-            title={(item.quantity ?? 1) < 2 ? '库存至少为 2 件时可使用部分售出' : undefined}
-            onClick={() => setSelling(item)}
-          >
-            部分售出
-          </AsyncButton>
-        </div>
+          {orderedStock(g.rows, g.first).map((item) => (
+            <div key={item.id} className="batch-card">
+              <b>
+                {batchLabel(item)} · {item.quantity ?? 1} 件 · 单价 {money(item.purchaseCents)} ·
+                成本 {money(item.purchaseCents * (item.quantity ?? 1))}
+              </b>
+              <small>
+                {item.name} · {item.category} · {item.channel || '渠道未填'} · 购入{' '}
+                {item.purchaseDate} · 付款 {item.paidDate || '—'}（{occupiedLabel(item)}）
+              </small>
+              <div className="trade-actions">
+                <AsyncButton className="outline" onClick={() => onDetails(item)}>
+                  详情与流水
+                </AsyncButton>
+                <AsyncButton className="outline" onClick={() => setAdjusting(item)}>
+                  原批补录 / 盘点
+                </AsyncButton>
+                <AsyncButton className="outline" onClick={() => onSale(item)}>
+                  售出此批
+                </AsyncButton>
+              </div>
+            </div>
+          ))}
+        </details>
       ))}
       {!list.length && <Empty text="没有符合条件的库存商品。" />}
       <Pagination
@@ -279,244 +311,7 @@ function InventoryList({
           }}
         />
       )}
-      {selling && (
-        <PartialSaleModal
-          item={selling}
-          onClose={() => setSelling(null)}
-          onSave={async (item, movement, soldItem) => {
-            await onInventoryChange(item, movement, soldItem);
-            setSelling(null);
-          }}
-        />
-      )}
     </section>
-  );
-}
-
-function PartialSaleModal({
-  item,
-  onClose,
-  onSave,
-}: {
-  item: Item;
-  onClose: () => void;
-  onSave: (item: Item, movement: InventoryMovement, soldItem: Item) => Promise<void>;
-}) {
-  const [payment, setPayment] = useState<Partial<Item>>({ paymentStatus: 'pending' });
-  const { run } = useAction();
-  const { notify } = useFeedback();
-  const available = item.quantity ?? 1;
-  const [form, setForm] = useState({
-    quantity: '1',
-    unitSale: item.expectedSaleCents == null ? '' : centsToYuan(item.expectedSaleCents),
-    saleDate: dateKey(),
-    platform: item.platform ?? '',
-    shipping: '0',
-    shippingMode: 'per_order' as 'per_order' | 'per_unit',
-    platformFee: '0',
-    platformFeeMode: 'fixed' as 'fixed' | 'percent',
-    otherFee: '0',
-    otherFeeMode: 'per_order' as 'per_order' | 'per_unit',
-    note: '',
-  });
-  const set = (key: keyof typeof form, value: string) =>
-    setForm((current) => ({ ...current, [key]: value }));
-  const quantity = Number(form.quantity);
-  let calculation = {
-    saleCents: 0,
-    shippingCents: 0,
-    platformFeeCents: 0,
-    otherFeeCents: 0,
-    profitCents: 0,
-  };
-  try {
-    calculation = calculateSaleFromForm({
-      quantity,
-      unitPurchaseCents: item.purchaseCents,
-      unitSale: form.unitSale,
-      shipping: form.shipping,
-      shippingMode: form.shippingMode,
-      platformFee: form.platformFee,
-      platformFeeMode: form.platformFeeMode,
-      otherFee: form.otherFee,
-      otherFeeMode: form.otherFeeMode,
-    });
-  } catch {
-    // 保存时给出明确提示。
-  }
-  const estimate = calculation.profitCents;
-  async function submit() {
-    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity >= available) {
-      notify(`部分售出数量须为 1 至 ${available - 1} 件`);
-      return;
-    }
-    if (!isDateKey(form.saleDate) || form.saleDate < item.purchaseDate) {
-      notify('请选择不早于购入日期的有效卖出日期');
-      return;
-    }
-    try {
-      const submittedCalculation = calculateSaleFromForm({
-        quantity,
-        unitPurchaseCents: item.purchaseCents,
-        unitSale: form.unitSale,
-        shipping: form.shipping,
-        shippingMode: form.shippingMode,
-        platformFee: form.platformFee,
-        platformFeeMode: form.platformFeeMode,
-        otherFee: form.otherFee,
-        otherFeeMode: form.otherFeeMode,
-      });
-      const soldItem: Item = {
-        ...item,
-        id: crypto.randomUUID(),
-        quantity,
-        status: 'sold',
-        saleCents: submittedCalculation.saleCents,
-        shippingCents: submittedCalculation.shippingCents,
-        platformFeeCents: submittedCalculation.platformFeeCents,
-        otherFeeCents: submittedCalculation.otherFeeCents,
-        ...validatedSalePayment(payment, item, form.saleDate, submittedCalculation),
-        saleDate: form.saleDate,
-        platform: form.platform.trim() || undefined,
-        note: form.note.trim() || item.note,
-        createdAt: Date.now(),
-      };
-      const movement: InventoryMovement = {
-        id: crypto.randomUUID(),
-        itemId: item.id,
-        kind: 'partial_sale',
-        quantityDelta: -quantity,
-        quantityBefore: available,
-        quantityAfter: available - quantity,
-        unitCents: item.purchaseCents,
-        shippingCents: yuanToCents(form.shipping),
-        shippingMode: form.shippingMode,
-        platformFeeValue:
-          form.platformFeeMode === 'percent'
-            ? Math.round(Number(form.platformFee) * 100)
-            : yuanToCents(form.platformFee),
-        platformFeeMode: form.platformFeeMode,
-        otherFeeCents: yuanToCents(form.otherFee),
-        otherFeeMode: form.otherFeeMode,
-        note: form.note.trim() || undefined,
-        createdAt: soldItem.createdAt,
-      };
-      await onSave({ ...item, quantity: available - quantity }, movement, soldItem);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : '金额不正确');
-    }
-  }
-  return (
-    <Modal title={`部分售出 · ${item.name}`} onClose={onClose}>
-      <form
-        className="ledger-quantity-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void run(submit);
-        }}
-      >
-        <div className="sale-preview">
-          <span>预计净收益</span>
-          <b className={estimate < 0 ? 'loss' : 'gain'}>
-            {estimate >= 0 ? '+' : ''}
-            {money(estimate)}
-          </b>
-          <small>售出后剩余 {Number.isFinite(quantity) ? available - quantity : '—'} 件</small>
-        </div>
-        <div className="two">
-          <FormInput
-            label={`售出数量（现有 ${available} 件）`}
-            type="number"
-            value={form.quantity}
-            onChange={(value) => set('quantity', value)}
-          />
-          <FormInput
-            label="单件成交价（元）"
-            type="number"
-            value={form.unitSale}
-            onChange={(value) => set('unitSale', value)}
-          />
-        </div>
-        <div className="two">
-          <FormInput
-            label="卖出日期"
-            type="date"
-            value={form.saleDate}
-            onChange={(value) => set('saleDate', value)}
-          />
-          <FormInput
-            label="销售平台（可选）"
-            value={form.platform}
-            onChange={(value) => set('platform', value)}
-          />
-        </div>
-        <div className="three">
-          <label>
-            邮费计费方式
-            <select
-              value={form.shippingMode}
-              onChange={(event) => set('shippingMode', event.target.value)}
-            >
-              <option value="per_order">按单</option>
-              <option value="per_unit">按件</option>
-            </select>
-          </label>
-          <FormInput
-            label="邮费（元）"
-            type="number"
-            value={form.shipping}
-            onChange={(value) => set('shipping', value)}
-          />
-          <label>
-            平台费方式
-            <select
-              value={form.platformFeeMode}
-              onChange={(event) => set('platformFeeMode', event.target.value)}
-            >
-              <option value="fixed">固定金额</option>
-              <option value="percent">销售额比例</option>
-            </select>
-          </label>
-        </div>
-        <div className="three">
-          <FormInput
-            label={form.platformFeeMode === 'percent' ? '平台费比例（%）' : '平台费（元）'}
-            type="number"
-            value={form.platformFee}
-            onChange={(value) => set('platformFee', value)}
-          />
-          <label>
-            其他费方式
-            <select
-              value={form.otherFeeMode}
-              onChange={(event) => set('otherFeeMode', event.target.value)}
-            >
-              <option value="per_order">按单</option>
-              <option value="per_unit">按件</option>
-            </select>
-          </label>
-          <FormInput
-            label="其他费用（元）"
-            type="number"
-            value={form.otherFee}
-            onChange={(value) => set('otherFee', value)}
-          />
-        </div>
-        <FormInput
-          label="备注（可选）"
-          value={form.note}
-          onChange={(value) => set('note', value)}
-        />
-        <SalePaymentFields
-          payment={payment}
-          onChange={setPayment}
-          expected={Math.max(0, calculation.saleCents - calculation.platformFeeCents)}
-        />
-        <AsyncButton className="primary wide" type="submit">
-          确认部分售出
-        </AsyncButton>
-      </form>
-    </Modal>
   );
 }
 
@@ -583,7 +378,7 @@ function InventoryAdjustmentModal({
           <label>
             操作类型
             <select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-              <option value="stock_in">补货入库</option>
+              <option value="stock_in">原批补录</option>
               <option value="adjustment">盘点调整</option>
             </select>
           </label>
@@ -596,8 +391,8 @@ function InventoryAdjustmentModal({
         </div>
         {kind === 'stock_in' && (
           <div className="restock-notice">
-            本次补货沿用单件成本 <b>{money(item.purchaseCents)}</b> 和购入日{' '}
-            <b>{item.purchaseDate}</b>。若进价或日期不同，请另行添加商品，分别计算成本和库存天数。
+            仅补录原批次，沿用单件成本 <b>{money(item.purchaseCents)}</b> 和购入日{' '}
+            <b>{item.purchaseDate}</b>。若进价或日期不同，请使用“新增批次”，分别计算成本和库存天数。
           </div>
         )}
         <FormInput label="备注（可选）" value={note} onChange={setNote} />

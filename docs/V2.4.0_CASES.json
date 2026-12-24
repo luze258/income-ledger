@@ -1,0 +1,42 @@
+{
+  "purpose": "v2.4.0 合成验收样例，仅供测试比对，不能作为账本备份导入",
+  "moneyUnit": "分",
+  "batches": [
+    { "key": "A", "quantity": 2, "purchaseCents": 40000, "purchaseDate": "2026-10-01", "paidDate": "2026-09-29", "channel": "渠道甲" },
+    { "key": "B", "quantity": 2, "purchaseCents": 36000, "purchaseDate": "2026-10-19", "paidDate": null, "channel": "渠道乙" }
+  ],
+  "sale": {
+    "date": "2026-10-20",
+    "platform": "平台丙",
+    "externalOrderNo": "00001234",
+    "unitSaleCents": 45004,
+    "quantity": 3,
+    "shippingCents": 1001,
+    "shippingMode": "per_order",
+    "platformFeeMode": "percent",
+    "platformFeeValue": 500,
+    "otherFeeCents": 100,
+    "otherFeeMode": "per_unit"
+  },
+  "expectedLines": [
+    { "batch": "A", "quantity": 2, "costCents": 80000, "saleCents": 90008, "platformFeeCents": 4501, "shippingCents": 667, "otherFeeCents": 200, "expectedReceiptCents": 85507, "profitCents": 4640 },
+    { "batch": "B", "quantity": 1, "costCents": 36000, "saleCents": 45004, "platformFeeCents": 2250, "shippingCents": 334, "otherFeeCents": 100, "expectedReceiptCents": 42754, "profitCents": 6320 }
+  ],
+  "expectedOrder": {
+    "quantity": 3, "costCents": 116000, "saleCents": 135012, "platformFeeCents": 6751, "shippingCents": 1001,
+    "otherFeeCents": 300, "expectedReceiptCents": 128261, "profitCents": 10960
+  },
+  "receipts": [
+    { "batch": "A", "date": "2026-10-29", "quantity": 2, "receivedCents": 85507 },
+    { "batch": "B", "date": "2026-11-02", "quantity": 1, "receivedCents": 42754 }
+  ],
+  "expectedSnapshots": [
+    { "stage": "售出后", "orders": 1, "receipts": 0, "inventoryCost": 36000, "pendingPrincipal": 116000, "pendingAmount": 128261, "occupied": 152000, "octSoldProfit": 10960, "octReceivedProfit": 0, "novReceivedProfit": 0 },
+    { "stage": "首笔到账", "orders": 1, "receipts": 1, "inventoryCost": 36000, "pendingPrincipal": 36000, "pendingAmount": 42754, "occupied": 72000, "octSoldProfit": 10960, "octReceivedProfit": 4640, "novReceivedProfit": 0 },
+    { "stage": "次笔到账", "orders": 1, "receipts": 2, "inventoryCost": 36000, "pendingPrincipal": 0, "pendingAmount": 0, "occupied": 36000, "octSoldProfit": 10960, "octReceivedProfit": 4640, "novReceivedProfit": 6320 }
+  ],
+  "alternativeSecondReceipt": {
+    "receivedCents": 42654, "differenceCents": -100, "novUnreconciledProfit": 6220,
+    "novReceivedProfitBeforeReason": 0, "novReceivedProfitAfterReason": 6220
+  }
+}

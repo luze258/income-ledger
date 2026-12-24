@@ -1,5 +1,5 @@
 import type { AfterSale, FinanceState, Item } from './types';
-import { dateKey, isDateKey, parseDateKey, profitCents } from './domain';
+import { dateKey, isDateKey, parseDateKey, profitCents, proportion } from './domain';
 
 export const defaultFinance = (): FinanceState => ({ capitalLimitCents: 800000, afterSales: [] });
 export const paymentStatus = (item: Pick<Item, 'paymentStatus'>) =>
@@ -25,9 +25,11 @@ export const outstandingReceipt = (item: Item, state: FinanceState) =>
   );
 export const elapsedDays = (start: string, end = dateKey()) =>
   Math.max(0, Math.round((parseDateKey(end).getTime() - parseDateKey(start).getTime()) / 86400000));
+export const occupiedFrom = (item: Item) => item.paidDate ?? item.purchaseDate;
+export const occupiedLabel = (item: Item) => (item.paidDate ? '付款日起算' : '购入日估算');
 export const turnoverDays = (item: Item) =>
   elapsedDays(
-    item.purchaseDate,
+    occupiedFrom(item),
     paymentStatus(item) === 'received' ? item.receivedDate : undefined,
   );
 export const receivedProfit = (item: Item) =>
@@ -36,7 +38,27 @@ export const receivedProfit = (item: Item) =>
   (item.shippingCents ?? 0) -
   (item.otherFeeCents ?? 0);
 
-export function receiptReconciliation(item: Item, state: FinanceState) {
+export function receiptReconciliation(item: Item, state: FinanceState, rows: Item[] = [item]) {
+  if (item.receiptId && rows.length > 1) {
+    const parts = rows.filter((i) => i.receiptId === item.receiptId);
+    if (parts.length > 1) {
+      const expectedCents: number = parts.reduce(
+        (s, i) => s + receiptReconciliation(i, state).expectedCents,
+        0,
+      );
+      const differenceCents = parts.reduce((s, i) => s + (i.receivedCents ?? 0), 0) - expectedCents;
+      return {
+        expectedCents,
+        differenceCents,
+        status:
+          differenceCents === 0
+            ? 'matched'
+            : item.settlementReason?.trim()
+              ? 'explained'
+              : 'pending',
+      };
+    }
+  }
   const deductedRefund = state.afterSales
     .filter((a) => a.itemId === item.id && a.deductedFromReceipt)
     .reduce((sum, a) => sum + a.refundCents, 0);
@@ -58,7 +80,7 @@ export function receiptReconciliation(item: Item, state: FinanceState) {
 
 /** 退款和收回可能发生在不同日期，是否仍占用本金取决于实际收回数量。 */
 export function hasOverduePrincipal(item: Item, state: FinanceState, today: string) {
-  if (item.deletedAt || elapsedDays(item.purchaseDate, today) <= 15) return false;
+  if (item.deletedAt || elapsedDays(occupiedFrom(item), today) <= 15) return false;
   if (item.status === 'in_stock') return principal(item) > 0;
   return paymentStatus(item) === 'pending' && outstandingPrincipal(item, state) > 0;
 }
@@ -151,12 +173,23 @@ export function validateFinance(value: unknown): FinanceState {
 
 export function validateFinanceReferences(state: FinanceState, items: Item[]) {
   const byId = new Map(items.map((i) => [i.id, i]));
+  const returned = new Set<string>();
   for (const a of state.afterSales) {
     const item = byId.get(a.itemId);
     if (!item) throw new Error('售后记录的原商品不存在');
-    if ((a.kind === 'write_off') !== (item.status === 'in_stock'))
+    if (
+      a.kind === 'write_off' ? item.status !== 'in_stock' && !item.orderId : item.status !== 'sold'
+    )
       throw new Error('售后类型与原交易状态不匹配');
-    if (a.date < (item.saleDate ?? item.purchaseDate)) throw new Error('售后日期早于原交易');
+    if (
+      a.date < (a.kind === 'write_off' ? item.purchaseDate : (item.saleDate ?? item.purchaseDate))
+    )
+      throw new Error('售后日期早于原交易');
+    if (a.returnedItemId) {
+      if (returned.has(a.returnedItemId) || !a.recoveredDate || a.itemId === a.returnedItemId)
+        throw new Error('售后收回引用重复或无效');
+      returned.add(a.returnedItemId);
+    }
     if (a.recoveredDate && !byId.has(a.returnedItemId!))
       throw new Error('售后恢复的库存记录不存在');
     if (a.kind !== 'write_off') {
@@ -185,7 +218,19 @@ export function financeSummary(items: Item[], state: FinanceState, month = dateK
   const sold = active.filter((i) => i.status === 'sold');
   const pending = sold.filter((i) => paymentStatus(i) === 'pending');
   const historical = sold.filter((i) => paymentStatus(i) === 'historical');
-  const unreconciled = sold.filter((i) => receiptReconciliation(i, state).status === 'pending');
+  const byReceipt = new Map<string, Item[]>();
+  for (const i of sold)
+    if (i.receiptId) {
+      const group = byReceipt.get(i.receiptId) ?? [];
+      group.push(i);
+      byReceipt.set(i.receiptId, group);
+    }
+  const unreconciled = sold.filter(
+    (i) =>
+      receiptReconciliation(i, state, i.receiptId ? byReceipt.get(i.receiptId) : undefined)
+        .status === 'pending',
+  );
+  const suspended = new Set(unreconciled);
   const inventoryCost = active
     .filter((i) => i.status === 'in_stock')
     .reduce((s, i) => s + principal(i), 0);
@@ -215,10 +260,10 @@ export function financeSummary(items: Item[], state: FinanceState, month = dateK
       .reduce((s, i) => s + profitCents(i), 0),
     receivedProfit:
       monthReceived
-        .filter((i) => receiptReconciliation(i, state).status !== 'pending')
+        .filter((i) => !suspended.has(i))
         .reduce((sum, i) => sum + baseReceivedProfit(i), 0) + adjustments,
     unreconciledProfit: monthReceived
-      .filter((i) => receiptReconciliation(i, state).status === 'pending')
+      .filter((i) => suspended.has(i))
       .reduce((sum, i) => sum + baseReceivedProfit(i), 0),
     pendingAmount: pending.reduce((s, i) => s + outstandingReceipt(i, state), 0),
     historicalAmount: historical.reduce((s, i) => s + outstandingReceipt(i, state), 0),
@@ -257,7 +302,7 @@ export function splitReceipt(
   const remainder = { ...item, quantity: total - quantity };
   for (const key of ['saleCents', 'shippingCents', 'platformFeeCents', 'otherFeeCents'] as const) {
     const value = item[key] ?? 0;
-    paid[key] = Math.round((value * quantity) / total);
+    paid[key] = proportion(value, quantity, total);
     remainder[key] = value - paid[key]!;
   }
   paid.settlementExpectedCents = expectedReceipt(paid);

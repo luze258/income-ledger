@@ -437,7 +437,7 @@ describe('回款、周转和售后口径', () => {
     const explained = { ...received, receivedCents: 42000, settlementReason: '另扣平台调整费10元' };
     const backup = parseJsonItems(exportBackup([explained], ['鞋'], [], [], state));
     expect(backup.errors).toEqual([]);
-    expect(backup.backup?.version).toBe(4);
+    expect(backup.backup?.version).toBe(5);
     expect(backup.items).toEqual([explained]);
     expect(receiptReconciliation(backup.items[0], backup.backup!.finance!)).toMatchObject({
       expectedCents: 43000,

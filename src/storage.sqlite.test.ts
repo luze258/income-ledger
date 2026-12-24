@@ -30,6 +30,8 @@ describe('SQLite storage path', () => {
   it('loads lightweight rows, fetches images on demand, and delegates every write to Rust commands', async () => {
     const db = {
       select: vi.fn(async (query: string) => {
+        if (query.includes('ledger_revision')) return [{ version: 0 }];
+        if (query.includes('inventory_movements') || query.includes('ledger_finance')) return [];
         if (query.includes('FROM categories')) return [{ name: '鞋' }];
         if (query.includes('FROM fee_templates')) return [];
         if (query.includes('WHERE id=$1')) return [{ image_data: 'data:image/png;base64,image' }];
@@ -83,16 +85,14 @@ describe('SQLite storage path', () => {
     await storage.saveFeeTemplates([]);
 
     const names = vi.mocked(invoke).mock.calls.map(([name]) => name);
-    expect(names).toEqual([
-      'upsert_item',
-      'commit_data',
-      'change_item_categories',
-      'set_items_deleted',
-      'set_items_deleted',
-      'permanently_delete_items',
-      'commit_data',
-      'commit_data',
-    ]);
+    expect(names).toEqual(Array(8).fill('commit_data'));
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.map(
+          ([, a]) => (a as { data: { expectedVersion: number } }).data.expectedVersion,
+        ),
+    ).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
   it('keeps undefined imageData absent while preserving an explicit null clear request', () => {
@@ -146,7 +146,9 @@ describe('SQLite storage path', () => {
     expect((await storage.initializeStorage()).items[0]).toMatchObject(paid);
     expect((await storage.loadBackupItems())[0]).toMatchObject(paid);
     await storage.persistItem(paid);
-    expect(vi.mocked(invoke)).toHaveBeenLastCalledWith('upsert_item', { record: paid });
+    expect(vi.mocked(invoke)).toHaveBeenLastCalledWith('commit_data', {
+      data: { expectedVersion: 0, itemUpdates: [paid] },
+    });
   });
 
   it('restores explicit backup image states while preserving legacy image omissions', async () => {
@@ -188,5 +190,17 @@ describe('SQLite storage path', () => {
       data: { items: Array<{ imageData?: string | null }> };
     };
     expect(legacyItems.data.items[0].imageData).toBeUndefined();
+  });
+
+  it('B03 SQLite 读取失败时停止，不回退浏览器', async () => {
+    vi.mocked(Database.load).mockRejectedValueOnce(new Error('模拟迁移失败'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const storage = await import('./storage');
+      await expect(storage.initializeStorage()).rejects.toThrow('SQLite 数据库读取失败');
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
   });
 });

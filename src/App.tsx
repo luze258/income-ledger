@@ -1,3 +1,4 @@
+import { productOf, batchOf, protectedRow, mergeRows } from './orders';
 import { Card, type ThemeName, type OperationLog } from './components/Shared';
 import { ItemModal, ItemDetailModal, SellModal } from './pages/ItemDialogs';
 import { SettingsPage } from './pages/SettingsPage';
@@ -17,7 +18,8 @@ import { dateKey, money } from './domain';
 
 import {
   restoreBackup,
-  loadFinance,
+  saveTransaction,
+  loadItemImage,
   saveFinance,
   changeItemCategories,
   initializeStorage,
@@ -102,6 +104,7 @@ function LedgerApp() {
 
   const [productJump, setProductJump] = useState<{ kind: ProductJump } | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [batchBase, setBatchBase] = useState<Item | null>(null);
   const [editItem, setEditItem] = useState<Item | null>(null);
   const [sellItem, setSellItem] = useState<Item | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
@@ -158,7 +161,7 @@ function LedgerApp() {
     const shortcut = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
         event.preventDefault();
-        setAddOpen(true);
+        if (!document.querySelector('[role=dialog],[role=alertdialog]')) setAddOpen(true);
       }
     };
     window.addEventListener('keydown', shortcut);
@@ -170,14 +173,18 @@ function LedgerApp() {
         0,
         300,
       );
-      localStorage.setItem('income-ledger-operation-logs', JSON.stringify(next));
+      try {
+        localStorage.setItem('income-ledger-operation-logs', JSON.stringify(next));
+      } catch {
+        /* 辅助操作历史不能影响账本提交 */
+      }
       return next;
     });
 
   useEffect(() => {
     initializeStorage()
       .then(async (result) => {
-        setFinance(await loadFinance());
+        setFinance(result.finance);
         setItems(result.items);
         setCategories(result.categories);
         setTemplates(result.templates);
@@ -194,17 +201,53 @@ function LedgerApp() {
 
   async function upsert(item: ItemWrite, action = '更新商品', undoPrevious?: Item) {
     const previous = items.find((i) => i.id === item.id);
-    if (
-      previous &&
-      finance.afterSales.some((a) => a.itemId === item.id) &&
-      (previous.purchaseCents !== item.purchaseCents ||
-        previous.quantity !== item.quantity ||
-        previous.saleCents !== item.saleCents ||
-        previous.purchaseDate !== item.purchaseDate ||
-        previous.saleDate !== item.saleDate)
-    )
-      throw new Error('已有售后记录的原交易金额、数量和日期不能修改，请保留原交易');
-    await persistItem(item);
+    if (previous?.batchId && previous.status === 'in_stock' && item.quantity !== previous.quantity)
+      throw new Error('请在当前库存中使用原批补录或盘点，保留变动流水');
+    if (previous && protectedRow(previous, items, finance)) {
+      const fields = [
+        'purchaseCents',
+        'quantity',
+        'paidDate',
+        'purchaseDate',
+        'channel',
+        'saleDate',
+        'saleCents',
+        'shippingCents',
+        'platformFeeCents',
+        'otherFeeCents',
+        'platform',
+        'status',
+      ] as const;
+      if (
+        fields.some(
+          (k) =>
+            (previous[k] ?? (k === 'quantity' ? 1 : 0)) !== (item[k] ?? (k === 'quantity' ? 1 : 0)),
+        )
+      )
+        throw new Error('已关联订单或售后，不能局部修改金额、数量、渠道或日期');
+    }
+    const original = undoPrevious
+      ? { ...undoPrevious, imageData: (await loadItemImage(undoPrevious.id)) ?? null }
+      : undefined;
+    if (!previous) {
+      const quantity = item.quantity ?? 1;
+      const movement: InventoryMovement = {
+        id: crypto.randomUUID(),
+        itemId: item.id,
+        kind: 'stock_in',
+        quantityBefore: 0,
+        quantityAfter: quantity,
+        quantityDelta: quantity,
+        unitCents: item.purchaseCents,
+        shippingCents: 0,
+        platformFeeValue: 0,
+        otherFeeCents: 0,
+        createdAt: item.createdAt,
+        note: '采购入库',
+      };
+      await saveTransaction([item], [movement]);
+      setInventoryMovements((current) => [movement, ...current]);
+    } else await persistItem(item);
     if (item.imageData !== undefined) {
       setImageRevisions((current) => ({ ...current, [item.id]: (current[item.id] ?? 0) + 1 }));
     }
@@ -220,7 +263,7 @@ function LedgerApp() {
       setUndoAction({
         label: `撤销${action}`,
         undo: async () => {
-          await persistItem(undoPrevious);
+          await persistItem(original!);
           setItems((current) =>
             current.map((value) => (value.id === undoPrevious.id ? undoPrevious : value)),
           );
@@ -230,13 +273,23 @@ function LedgerApp() {
       setUndoAction({
         label: '撤销添加商品',
         undo: async () => {
-          await permanentlyDeleteItems([item.id]);
+          await replacePersistedItems(items, inventoryMovements);
+          setInventoryMovements(inventoryMovements);
           setItems((current) => current.filter((value) => value.id !== item.id));
         },
       });
     }
   }
+  function guardRemoval(ids: string[]) {
+    const linked = items.find((i) => ids.includes(i.id) && protectedRow(i, items, finance));
+    if (linked)
+      throw new Error(
+        '无法删除关联明细，须保留订单、回款或售后来源 ' +
+          (linked.orderId ?? linked.receiptId ?? batchOf(linked)),
+      );
+  }
   async function remove(ids: string[]) {
+    guardRemoval(ids);
     if (
       finance.afterSales.some(
         (a) => ids.includes(a.itemId) || (a.returnedItemId && ids.includes(a.returnedItemId)),
@@ -286,6 +339,7 @@ function LedgerApp() {
   }
   async function purge(ids?: string[]) {
     const targets = ids ?? trash.map((i) => i.id);
+    guardRemoval(targets);
     if (
       finance.afterSales.some(
         (a) =>
@@ -302,14 +356,18 @@ function LedgerApp() {
     )
       return;
     await permanentlyDeleteItems(ids);
+    setUndoAction(null);
     setItems((current) =>
       current.filter((item) => !item.deletedAt || (ids && !ids.includes(item.id))),
     );
   }
   async function confirmImport(importPreview: ImportPreview) {
-    if (importPreview.mode === 'replace' && importPreview.errors.length) return;
+    if (importPreview.mode === 'replace' && (!importPreview.backup || importPreview.errors.length))
+      throw new Error('完整恢复需要有效备份');
     if (importPreview.backup) {
       await restoreBackup(importPreview.backup);
+      setUndoAction(null);
+      setImageRevisions({});
       setItems(importPreview.backup.items);
       setFinance(importPreview.backup.finance ?? defaultFinance());
       setCategories(importPreview.backup.categories);
@@ -319,19 +377,12 @@ function LedgerApp() {
       notify('完整备份已恢复，包含商品、图片、回收站、分类、费用模板和库存变动');
       return;
     }
-    const next =
-      importPreview.mode === 'replace'
-        ? [
-            ...importPreview.items,
-            ...trash.filter((old) => !importPreview.items.some((item) => item.id === old.id)),
-          ]
-        : [
-            ...importPreview.items.filter(
-              (incoming) => !items.some((item) => item.id === incoming.id),
-            ),
-            ...items,
-          ];
+    const next = [
+      ...importPreview.items.filter((i) => !items.some((old) => old.id === i.id)),
+      ...items,
+    ];
     await replacePersistedItems(next);
+    setUndoAction(null);
     setItems(next);
     setImportPreview(null);
     const discarded = importPreview.errors.length;
@@ -489,18 +540,21 @@ function LedgerApp() {
             onBatchDelete={remove}
             onBatchCategory={async (ids, category) => {
               await changeItemCategories(ids, category);
+              setUndoAction(null);
               setItems((all) => all.map((x) => (ids.includes(x.id) ? { ...x, category } : x)));
             }}
             onBatchUpdate={async (ids, changes) => {
               const previous = items.filter((item) => ids.includes(item.id));
-              await Promise.all(previous.map((item) => persistItem({ ...item, ...changes })));
+              if ('platform' in changes && previous.some((i) => i.orderId))
+                throw new Error('关联订单不可批量修改销售平台');
+              await saveTransaction(previous.map((item) => ({ ...item, ...changes })));
               setItems((all) =>
                 all.map((item) => (ids.includes(item.id) ? { ...item, ...changes } : item)),
               );
               setUndoAction({
                 label: `撤销批量更新（${ids.length} 条）`,
                 undo: async () => {
-                  await Promise.all(previous.map((item) => persistItem(item)));
+                  await saveTransaction(previous);
                   setItems((all) =>
                     all.map((item) => previous.find((old) => old.id === item.id) ?? item),
                   );
@@ -532,13 +586,13 @@ function LedgerApp() {
             pageSize={preferences.pageSize}
             movements={inventoryMovements}
             onDetails={setDetailItem}
-            onInventoryChange={async (item, movement, soldItem) => {
-              await recordInventoryMovement(item, movement, soldItem);
+            onNewBatch={setBatchBase}
+            onSale={setSellItem}
+            onInventoryChange={async (item, movement) => {
+              await recordInventoryMovement(item, movement);
+              setUndoAction(null);
               setInventoryMovements((current) => [movement, ...current]);
-              setItems((all) => [
-                ...(soldItem ? [soldItem] : []),
-                ...all.map((current) => (current.id === item.id ? item : current)),
-              ]);
+              setItems((current) => mergeRows(current, [item]));
             }}
             onOpenProducts={() => {
               setProductJump({ kind: 'stock' });
@@ -553,6 +607,7 @@ function LedgerApp() {
             )}
             <Stats
               items={active}
+              finance={finance}
               view={
                 tab === '月度报表'
                   ? 'month'
@@ -570,6 +625,7 @@ function LedgerApp() {
             items={items}
             finance={finance}
             onSave={onFinance}
+            onDetails={setDetailItem}
             view={tab === '资金概览' ? 'overview' : tab === '回款管理' ? 'receipts' : 'afterSales'}
             initialAfterFilter={afterFilter}
             filter={financeFilter}
@@ -630,15 +686,21 @@ function LedgerApp() {
           />
         </div>
       </main>
-      {addOpen && (
+      {(addOpen || batchBase) && (
         <ItemModal
-          title="添加商品"
+          title={batchBase ? '新增批次' : '添加商品'}
+          base={batchBase ?? undefined}
           categories={categories}
-          onClose={() => setAddOpen(false)}
+          onClose={() => {
+            setAddOpen(false);
+            setBatchBase(null);
+          }}
           onSave={async (draft) => {
             await upsert(
               {
                 ...draft,
+                productId: batchBase ? productOf(batchBase) : crypto.randomUUID(),
+                batchId: crypto.randomUUID(),
                 id: crypto.randomUUID(),
                 status: 'in_stock',
                 tags: draft.tags ?? [],
@@ -647,6 +709,7 @@ function LedgerApp() {
               '添加商品',
             );
             setAddOpen(false);
+            setBatchBase(null);
           }}
         />
       )}
@@ -654,6 +717,7 @@ function LedgerApp() {
         <ItemModal
           title="编辑商品"
           item={editItem}
+          locked={protectedRow(editItem, items, finance)}
           categories={categories}
           onClose={() => setEditItem(null)}
           onSave={async (draft) => {
@@ -665,19 +729,35 @@ function LedgerApp() {
       {sellItem && (
         <SellModal
           item={sellItem}
+          items={active}
+          finance={finance}
           templates={templates}
           onClose={() => setSellItem(null)}
-          onSave={async (changes) => {
-            await upsert({ ...sellItem, ...changes, status: 'sold' }, '标记为已售出', sellItem);
+          onSave={async (updates, logs) => {
+            await saveTransaction(updates, logs);
+            setItems((current) => mergeRows(current, updates));
+            setInventoryMovements((current) => [...logs, ...current]);
+            setUndoAction(null);
+            notify('整单已保存，涉及 ' + logs.length + ' 条库存明细。关联交易不可单行撤销。');
             setSellItem(null);
           }}
         />
       )}
       {detailItem && (
         <ItemDetailModal
+          key={detailItem.id}
           item={detailItem}
+          items={items}
+          onDetails={setDetailItem}
+          onNewBatch={(i) => {
+            setDetailItem(null);
+            setBatchBase(i);
+          }}
           logs={operationLogs.filter((log) => log.itemId === detailItem.id)}
-          movements={inventoryMovements.filter((movement) => movement.itemId === detailItem.id)}
+          movements={inventoryMovements.filter(
+            (movement) =>
+              movement.itemId === detailItem.id || movement.id === detailItem.saleLineId,
+          )}
           finance={finance}
           onClose={() => setDetailItem(null)}
         />
@@ -760,18 +840,19 @@ function ImportPreviewModal({
           ))}
         </div>
       )}
+      {!preview.backup && (
+        <div className="warning-box">
+          明细合并仅新增记录，已有 ID
+          跳过。采购与平台单号作为文本保留，批次、订单和回款按未关联处理。需要保留完整关系请使用完整备份。
+        </div>
+      )}
       {preview.backup && (
         <div className="warning-box">
-          完整恢复会替换全部商品（含回收站）、{preview.backup.categories.length} 个分类和{' '}
-          {preview.backup.templates.length} 个费用模板。
+          完整恢复会替换资金、售后、订单、回款、全部商品（含回收站）、
+          {preview.backup.categories.length} 个分类和 {preview.backup.templates.length} 个费用模板。
           {preview.backup.version === 1
             ? ' 此旧版备份不含库存流水；确认恢复后，当前库存变动记录会被清除。'
             : ` 将同时恢复 ${preview.backup.inventoryMovements?.length ?? 0} 条库存变动记录。`}
-        </div>
-      )}
-      {!preview.backup && preview.mode === 'replace' && (
-        <div className="warning-box">
-          JSON 备份将替换当前商品记录，回收站中不同 ID 的记录保留。有格式错误时请先修正文件。
         </div>
       )}
       {preview.errors.length > 0 && (

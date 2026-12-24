@@ -1,3 +1,4 @@
+import { validateLedger, validatePurchase } from './orders';
 import {
   defaultFinance,
   validateFinance,
@@ -19,6 +20,7 @@ const statusOf = (value: unknown): Item['status'] => {
 };
 
 function validateItem(item: Item) {
+  validatePurchase(item);
   if (!item.name || !item.category) throw new Error('商品名称或分类为空');
   if (!isDateKey(item.purchaseDate)) throw new Error('购入日期格式应为 YYYY-MM-DD');
   if (!Number.isSafeInteger(item.quantity ?? 1) || (item.quantity ?? 1) < 1)
@@ -45,6 +47,24 @@ export function normalizeImportedItem(value: unknown): Item {
     return undefined;
   };
   return validateItem({
+    ...Object.fromEntries(
+      (
+        [
+          'productId',
+          'batchId',
+          'channel',
+          'paidDate',
+          'orderId',
+          'saleLineId',
+          'externalOrderNo',
+          'receiptId',
+          'receiptTotalCents',
+          'receiptQuantity',
+        ] as const
+      )
+        .filter((k) => source[k] != null)
+        .map((k) => [k, source[k]]),
+    ),
     id: text(source.id) || newId(),
     name: text(source.name),
     category: text(source.category),
@@ -95,14 +115,31 @@ export function normalizeImportedItem(value: unknown): Item {
 export function parseJsonItems(input: string): ParsedImport {
   const document = JSON.parse(input);
   const isBackup = document?.format === 'income-ledger-backup';
-  if (isBackup && ![1, 2, 3, 4].includes(document.version)) throw new Error('不支持的备份版本');
+  if (isBackup && ![1, 2, 3, 4, 5].includes(document.version)) throw new Error('不支持的备份版本');
   const data = isBackup ? document.items : document;
   if (!Array.isArray(data)) throw new Error('JSON 顶层必须是记录数组');
   const items: Item[] = [];
   const errors: string[] = [];
+  const missingIds: string[] = [];
   data.forEach((value, index) => {
     try {
-      items.push(normalizeImportedItem(value));
+      if (isBackup && (!value || typeof value.id !== 'string' || !value.id.trim()))
+        throw new Error('备份缺少记录 ID');
+      const row = normalizeImportedItem(value);
+      if (!isBackup || document.version < 5) {
+        for (const k of [
+          'productId',
+          'batchId',
+          'orderId',
+          'saleLineId',
+          'receiptId',
+          'receiptTotalCents',
+          'receiptQuantity',
+        ] as const)
+          delete row[k];
+      }
+      if (!text(value.id)) missingIds.push(row.id);
+      items.push(row);
     } catch (error) {
       errors.push(`第 ${index + 1} 条：${error instanceof Error ? error.message : '格式错误'}`);
     }
@@ -187,6 +224,27 @@ export function parseJsonItems(input: string): ParsedImport {
         errors.push(String(error));
       }
     }
+    if (document.version === 5 && !errors.length) {
+      try {
+        if (
+          !document.categories.length ||
+          !imageDataByItemId ||
+          Object.keys(imageDataByItemId).length !== items.length ||
+          items.some(
+            (i) =>
+              !Object.prototype.hasOwnProperty.call(imageDataByItemId, i.id) ||
+              (imageDataByItemId[i.id] !== null &&
+                (!/^data:image\/[^;]+;base64,/.test(imageDataByItemId[i.id]) ||
+                  imageDataByItemId[i.id].length > 7000000)),
+          )
+        )
+          throw new Error('分类或图片映射不完整');
+        for (const item of items) item.imageData = imageDataByItemId[item.id] ?? undefined;
+        validateLedger(items, finance, inventoryMovements);
+      } catch (error) {
+        errors.push(String(error));
+      }
+    }
     if (!errors.length)
       backup = {
         finance,
@@ -200,7 +258,8 @@ export function parseJsonItems(input: string): ParsedImport {
         imageDataByItemId: imageDataByItemId as Record<string, string | null> | undefined,
       };
   }
-  return { items, errors, backup };
+  if (isBackup && errors.length) throw new Error(errors.join('；'));
+  return { items, errors, backup, missingIds };
 }
 
 export function exportBackup(
@@ -212,7 +271,7 @@ export function exportBackup(
 ) {
   const backup: Backup = {
     format: 'income-ledger-backup',
-    version: 4,
+    version: 5,
     finance,
     exportedAt: new Date().toISOString(),
     items,
@@ -272,6 +331,25 @@ const HEADERS = [
   '标签',
   '备注',
 ];
+const extraHeaders = [
+  '同款编号',
+  '批次编号',
+  '订单编号',
+  '平台订单号',
+  '回款编号',
+  '实际付款日期',
+  '采购渠道',
+];
+const traceCells = (item: Item) =>
+  [
+    item.productId,
+    item.batchId,
+    item.orderId,
+    item.externalOrderNo,
+    item.receiptId,
+    item.paidDate,
+    item.channel,
+  ].map((v) => v ?? '');
 const REQUIRED_HEADERS = ['商品名称', '分类', '状态', '购入价', '购入日期'];
 
 function normalizedCellText(value: unknown) {
@@ -295,6 +373,9 @@ function rowToItem(headers: string[], row: unknown[]): Item {
     purchaseCents: yuanToCents(text(required('购入价'))),
     quantity: text(get('数量')) ? Number(text(get('数量'))) : 1,
     purchaseDate: text(required('购入日期')),
+    paidDate: text(get('实际付款日期')) || undefined,
+    channel: text(get('采购渠道')) || undefined,
+    externalOrderNo: text(get('平台订单号')) || undefined,
     expectedSaleCents: optionalCents(get('预计售价')),
     platform: text(get('销售平台')) || undefined,
     saleCents: optionalCents(get('卖出价')),
@@ -382,10 +463,11 @@ export function exportCsv(items: Item[]) {
         ? '不适用'
         : `${marginPercent(item)!.toFixed(2)}%`
       : '',
+    ...traceCells(item),
   ]);
   return (
     '\ufeff' +
-    [[...HEADERS, '净收益', '成本利润率'], ...rows]
+    [[...HEADERS, '净收益', '成本利润率', ...extraHeaders], ...rows]
       .map((row) => row.map((value) => `"${String(value).split('"').join('""')}"`).join(','))
       .join('\r\n')
   );
@@ -397,7 +479,7 @@ export async function exportExcel(items: Item[]) {
   workbook.creator = '收益账本';
   workbook.created = new Date();
   const sheet = workbook.addWorksheet('商品明细', { views: [{ state: 'frozen', ySplit: 1 }] });
-  const extendedHeaders = [...HEADERS, '净收益', '成本利润率'];
+  const extendedHeaders = [...HEADERS, '净收益', '成本利润率', ...extraHeaders];
   sheet.addRow(extendedHeaders);
   for (const item of items)
     sheet.addRow([
@@ -423,8 +505,9 @@ export async function exportExcel(items: Item[]) {
           ? '不适用'
           : marginPercent(item)! / 100
         : null,
+      ...traceCells(item),
     ]);
-  sheet.autoFilter = { from: 'A1', to: 'R1' };
+  sheet.autoFilter = { from: 'A1', to: 'Y1' };
   sheet.getRow(1).eachCell((cell) => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF376B4D' } };
@@ -435,6 +518,10 @@ export async function exportExcel(items: Item[]) {
   });
   [7, 11].forEach((column) => {
     sheet.getColumn(column).numFmt = 'yyyy-mm-dd';
+  });
+  extraHeaders.forEach((_, i) => {
+    sheet.getColumn(19 + i).width = 32;
+    sheet.getColumn(19 + i).numFmt = '@';
   });
   sheet.getColumn(18).numFmt = '0.00%';
   const widths = [38, 22, 14, 12, 14, 10, 14, 14, 16, 14, 14, 12, 14, 12, 20, 26, 14, 12];
