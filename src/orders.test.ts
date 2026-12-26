@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+// 在测试收集阶段加载依赖，B04 的计时只覆盖实际导出、导入和断言。
+import 'exceljs';
 import {
   parseJsonItems,
   parseCsvItems,
@@ -341,7 +343,7 @@ it('B02 v5 完整往返及坏引用、缺行、金额篡改、重复 ID', () => 
     expect(() => parseJsonItems(JSON.stringify(json))).toThrow();
   }
   expect(() => parseJsonItems(JSON.stringify({ ...b, items: rows.slice(1) }))).toThrow();
-  expect(() => parseJsonItems(JSON.stringify({ ...b, version: 6 }))).toThrow();
+  expect(() => parseJsonItems(JSON.stringify({ ...b, version: 7 }))).toThrow();
 });
 it.each([1, 2, 3, 4])('B02 兼容版本 %s，不补造历史关联', (version) => {
   const item = {

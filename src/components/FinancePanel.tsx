@@ -25,6 +25,8 @@ import {
 import { AsyncButton } from '../actions';
 import { Modal } from './Modal';
 import { useFeedback } from '../feedback';
+import { useFunds, PaymentFields, BasisField } from '../funds/controls';
+import * as tx from '../funds/transactions';
 
 const Input = ({
   label,
@@ -79,6 +81,7 @@ export function FinancePanel({
   onSave: (state: FinanceState, items?: Item[]) => Promise<void>;
 }) {
   const { notify } = useFeedback();
+  const funds = useFunds();
   const summary = financeSummary(items, finance);
   const [receipt, setReceipt] = useState<Item | null>(null);
   const [afterItem, setAfterItem] = useState<Item | null>(null);
@@ -105,7 +108,7 @@ export function FinancePanel({
       .join(' ')
       .toLocaleLowerCase('zh-CN')
       .includes(query.trim().toLocaleLowerCase('zh-CN'));
-  const activeItems = items.filter((item) => !item.deletedAt);
+  const activeItems = items.filter((item) => !item.deletedAt && item.closedAt == null);
   const received = activeItems.filter(
     (item) => item.status === 'sold' && paymentStatus(item) === 'received',
   );
@@ -215,6 +218,11 @@ export function FinancePanel({
     if (!item) throw new Error('原商品不存在');
     const returned = returnedStock({ ...item, imageData: await loadItemImage(item.id) }, recovery);
     const returnedItemId = returned.id;
+    if (funds) {
+      await funds.submit(tx.recover(funds.ledger, recovery.id, returned, recoveryDate));
+      setRecovery(null);
+      return;
+    }
     await onSave(
       {
         ...finance,
@@ -233,7 +241,11 @@ export function FinancePanel({
           <div className="panel-head">
             <div className="region-heading">
               <h2>回款与资金</h2>
-              <p>当前营运本金与人工现金核对 · 历史回款独立保留</p>
+              <p>
+                {funds
+                  ? '营运本金与历史回款 · 手填现金仅作参考'
+                  : '当前营运本金与人工现金核对 · 历史回款独立保留'}
+              </p>
             </div>
             <AsyncButton
               className="outline"
@@ -244,7 +256,7 @@ export function FinancePanel({
                 setSettings(true);
               }}
             >
-              核对现金 / 设置本金上限
+              {funds ? '设置本金上限 / 手填参考值' : '核对现金 / 设置本金上限'}
             </AsyncButton>
           </div>
           <div className="cards finance-cards">
@@ -266,7 +278,10 @@ export function FinancePanel({
             <summary>收益与历史待确认明细</summary>
             {[
               ['本月售出净收益（含待回款）', summary.soldProfit],
-              ['本月已确认回款净收益', summary.receivedProfit],
+              [
+                funds ? '本月回款与售后小计（未扣独立费用和采购退货损失）' : '本月已确认回款净收益',
+                summary.receivedProfit,
+              ],
               ['本月待核对交易收益（未计入目标）', summary.unreconciledProfit],
               ['新业务待回款金额', summary.pendingAmount],
               ['历史待确认金额', summary.historicalAmount],
@@ -608,7 +623,7 @@ export function FinancePanel({
           finance={finance}
           onClose={closeReceipt}
           onSave={async (updates) => {
-            await onSave(finance, updates);
+            if (!funds) await onSave(finance, updates);
             closeReceipt();
             notify('回款记录已保存');
           }}
@@ -620,7 +635,8 @@ export function FinancePanel({
           records={finance.afterSales}
           onClose={() => setAfterItem(null)}
           onSave={async (a, updates) => {
-            await onSave({ ...finance, afterSales: [a, ...finance.afterSales] }, updates);
+            if (!funds)
+              await onSave({ ...finance, afterSales: [a, ...finance.afterSales] }, updates);
             setAfterItem(null);
           }}
         />
@@ -678,6 +694,9 @@ function ReceiptModal({
 }) {
   const group = receiptGroup(items, item);
   const editing = paymentStatus(item) === 'received';
+  const funds = useFunds();
+  const [basis, setBasis] = useState<tx.Basis>();
+  const [correction, setCorrection] = useState('');
   const [status, setStatus] = useState('received');
   const [date, setDate] = useState(item.receivedDate ?? dateKey());
   const [amount, setAmount] = useState(
@@ -712,8 +731,13 @@ function ReceiptModal({
   } catch (e) {
     error = String(e);
   }
+  async function save(updates: Item[]) {
+    if (funds)
+      await funds.submit(tx.collect(funds.ledger, item, updates, selection, basis, correction));
+    await onSave(updates);
+  }
   async function submit() {
-    if (status === 'pending') return onSave(reverseReceipt(items, item));
+    if (status === 'pending') return save(reverseReceipt(items, item));
     const rows = await Promise.all(
       group.map(async (i) =>
         selection[i.id] && selection[i.id] < (i.quantity ?? 1)
@@ -721,7 +745,7 @@ function ReceiptModal({
           : i,
       ),
     );
-    await onSave(calculate(rows).updates);
+    await save(calculate(rows).updates);
   }
   return (
     <Modal title={'回款 · ' + item.name} onClose={onClose}>
@@ -809,6 +833,17 @@ function ReceiptModal({
           <small>留空金额按预计结算。平台直接扣除的退款请在售后中勾选，邮费及其他费用另计。</small>
         </>
       )}
+      {funds && !editing && status === 'received' && (
+        <BasisField date={item.saleDate!} value={basis} onChange={setBasis} />
+      )}
+      {funds && editing && (
+        <Input
+          label="更正或撤销原因（仅填写差额说明时可空）"
+          type="text"
+          value={correction}
+          onChange={setCorrection}
+        />
+      )}
       <AsyncButton className="primary full" onClick={submit}>
         保存回款
       </AsyncButton>
@@ -833,6 +868,17 @@ function AfterSaleModal({
   const [date, setDate] = useState(dateKey());
   const [refund, setRefund] = useState('0');
   const [deducted, setDeducted] = useState(false);
+  const funds = useFunds();
+  const [cashExpense, setCashExpense] = useState('0');
+  const [terms, setTerms] = useState<tx.Terms>({ status: 'pending' });
+  let toPay = 0;
+  if (funds)
+    try {
+      toPay =
+        yuanToCents(cashExpense) + (kind === 'write_off' || deducted ? 0 : yuanToCents(refund));
+    } catch {
+      toPay = 0;
+    }
   const [loss, setLoss] = useState('0');
   const [quantity, setQuantity] = useState('1');
   const [reason, setReason] = useState('');
@@ -871,6 +917,11 @@ function AfterSaleModal({
       deductedFromReceipt: deducted,
     };
     let updates: Item[] = [];
+    if (funds) {
+      await funds.submit(tx.afterSale(funds.ledger, a, yuanToCents(cashExpense), terms));
+      await onSave(a);
+      return;
+    }
     if (kind === 'write_off') {
       // 报损损失包含采购成本，界面额外损失仅输入运费等实际支出。
       a.lossCents += item.purchaseCents * q;
@@ -911,7 +962,23 @@ function AfterSaleModal({
         </label>
       )}{' '}
       {kind !== 'partial_refund' && <Input label="数量" value={quantity} onChange={setQuantity} />}
-      <Input label="运费及其他额外损失（元）" value={loss} onChange={setLoss} />
+      {funds && (
+        <Input label="另付费用（元，不含退款）" value={cashExpense} onChange={setCashExpense} />
+      )}
+      <Input
+        label={funds ? '其他非现金损失（元）' : '运费及其他额外损失（元）'}
+        value={loss}
+        onChange={setLoss}
+      />
+      {funds && (
+        <PaymentFields
+          label="退款与另付费用"
+          amount={toPay}
+          date={date}
+          value={terms}
+          onChange={setTerms}
+        />
+      )}
       <Input label="原因" type="text" value={reason} onChange={setReason} />
       <p>
         {kind === 'write_off'

@@ -1,0 +1,211 @@
+{
+  "format": "income-ledger-backup",
+  "version": 6,
+  "exportedAt": "2026-12-25T21:47:48.932Z",
+  "finance": {
+    "capitalLimitCents": 500000,
+    "afterSales": []
+  },
+  "fundOpening": {
+    "id": "opening",
+    "poolId": "pool",
+    "openedAt": 1798235265802,
+    "businessDate": "2026-12-26",
+    "openingCashCents": 100000,
+    "sourceRevision": 12,
+    "shares": [
+      {
+        "itemId": "pending",
+        "batchId": "batch",
+        "quantity": 2,
+        "principalCents": 80000,
+        "orderId": "order",
+        "saleLineId": "sale",
+        "payment": "unknown",
+        "kind": "receivable"
+      }
+    ]
+  },
+  "fundObligations": [
+    {
+      "sourceType": "batch",
+      "component": "purchase",
+      "sourceId": "batch",
+      "id": "due",
+      "payableCents": 80000,
+      "waivedCents": 0,
+      "status": "unknown",
+      "includedInOpening": false,
+      "sourceRevision": 0
+    }
+  ],
+  "fundEntries": [
+    {
+      "sourceType": "receipt",
+      "component": "sale",
+      "sourceId": "receipt",
+      "businessDate": "2026-12-26",
+      "amountCents": 48000,
+      "id": "entry",
+      "operationId": "collect",
+      "lineNo": 0,
+      "poolId": "pool"
+    }
+  ],
+  "fundChecks": [],
+  "purchaseReturns": [],
+  "fundOperations": [
+    {
+      "id": "enable",
+      "createdAt": 1798235265802,
+      "resultRefs": ["due", "opening"],
+      "before": [],
+      "after": [],
+      "epoch": "epoch",
+      "requestId": "req-open",
+      "sourceId": "pool",
+      "sourceType": "opening",
+      "action": "enable",
+      "sourceRevision": 0,
+      "canonicalInput": "{\"businessDate\":\"2026-12-26\",\"amountCents\":100000,\"openingPayments\":{\"batch\":\"unknown\"},\"openingFees\":{}}",
+      "commitSeq": 1
+    },
+    {
+      "id": "collect",
+      "createdAt": 1798235268803,
+      "resultRefs": ["pending", "paid", "entry"],
+      "before": [
+        {
+          "itemId": "pending",
+          "batchId": "batch",
+          "orderId": "order",
+          "saleLineId": "sale",
+          "quantity": 2,
+          "costCents": 80000,
+          "saleCents": 96000,
+          "saleDate": "2026-12-26",
+          "platformFeeCents": 0,
+          "shippingCents": 0,
+          "otherFeeCents": 0
+        }
+      ],
+      "after": [
+        {
+          "itemId": "paid",
+          "batchId": "batch",
+          "orderId": "order",
+          "saleLineId": "sale",
+          "receiptId": "receipt",
+          "quantity": 1,
+          "costCents": 40000,
+          "saleCents": 48000,
+          "receivedCents": 48000,
+          "saleDate": "2026-12-26",
+          "receivedDate": "2026-12-26",
+          "platformFeeCents": 0,
+          "shippingCents": 0,
+          "otherFeeCents": 0
+        }
+      ],
+      "epoch": "epoch",
+      "requestId": "req-receive",
+      "sourceId": "receipt",
+      "sourceType": "receipt",
+      "action": "receive",
+      "sourceRevision": 0,
+      "canonicalInput": "{\"businessDate\":\"2026-12-26\",\"amountCents\":48000,\"selection\":{\"pending\":1},\"choices\":{\"receiptBasis\":\"new\",\"targetId\":\"pending\"}}",
+      "commitSeq": 2
+    }
+  ],
+  "categories": ["鞋", "衣服", "首饰", "美妆", "电子产品", "虚拟道具"],
+  "templates": [],
+  "inventoryMovements": [
+    {
+      "id": "sale",
+      "orderId": "order",
+      "itemId": "pending",
+      "kind": "partial_sale",
+      "businessDate": "2026-12-26",
+      "sourceId": "order",
+      "quantityBefore": 2,
+      "quantityAfter": 0,
+      "quantityDelta": -2,
+      "unitCents": 48000,
+      "shippingCents": 0,
+      "platformFeeValue": 0,
+      "otherFeeCents": 0,
+      "note": "销售订单 order",
+      "createdAt": 1798235265358
+    },
+    {
+      "id": "stock",
+      "itemId": "pending",
+      "kind": "stock_in",
+      "businessDate": "2026-12-26",
+      "sourceId": "batch",
+      "quantityBefore": 0,
+      "quantityAfter": 2,
+      "quantityDelta": 2,
+      "unitCents": 40000,
+      "shippingCents": 0,
+      "platformFeeValue": 0,
+      "otherFeeCents": 0,
+      "createdAt": 1798235262408,
+      "note": "采购入库"
+    }
+  ],
+  "items": [
+    {
+      "name": "旧单两件",
+      "category": "鞋",
+      "purchaseCents": 40000,
+      "quantity": 1,
+      "purchaseDate": "2026-12-26",
+      "tags": [],
+      "productId": "product",
+      "batchId": "batch",
+      "id": "pending",
+      "status": "sold",
+      "createdAt": 1798235262408,
+      "paymentStatus": "pending",
+      "orderId": "order",
+      "saleLineId": "sale",
+      "saleDate": "2026-12-26",
+      "saleCents": 48000,
+      "shippingCents": 0,
+      "otherFeeCents": 0,
+      "platformFeeCents": 0
+    },
+    {
+      "name": "旧单两件",
+      "category": "鞋",
+      "purchaseCents": 40000,
+      "quantity": 1,
+      "purchaseDate": "2026-12-26",
+      "tags": [],
+      "productId": "product",
+      "batchId": "batch",
+      "id": "paid",
+      "status": "sold",
+      "createdAt": 1798235268803,
+      "paymentStatus": "received",
+      "orderId": "order",
+      "saleLineId": "sale",
+      "saleDate": "2026-12-26",
+      "saleCents": 48000,
+      "shippingCents": 0,
+      "otherFeeCents": 0,
+      "platformFeeCents": 0,
+      "receivedDate": "2026-12-26",
+      "receivedCents": 48000,
+      "settlementExpectedCents": 48000,
+      "receiptId": "receipt",
+      "receiptTotalCents": 48000,
+      "receiptQuantity": 1
+    }
+  ],
+  "imageDataByItemId": {
+    "pending": null,
+    "paid": null
+  }
+}

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useFunds, Field } from '../funds/controls';
+import { SendDialog } from '../funds/FundPanel';
+import { voidPurchase } from '../funds/transactions';
 
 import { Boxes, Package, TrendingUp, Wallet } from 'lucide-react';
-import { inventoryDays, money } from '../domain';
+import { inventoryDays, money, dateKey, isDateKey } from '../domain';
 import { productOf, batchLabel, orderedStock } from '../orders';
 import { occupiedLabel } from '../finance';
 import type { InventoryMovement, Item } from '../types';
@@ -133,6 +136,8 @@ function InventoryHistory({
     stock_in: '原批补录',
     adjustment: '盘点调整',
     partial_sale: '销售出库',
+    write_off: '库存报损',
+    purchase_return: '采购退货',
   };
   return (
     <section className="panel inventory-history region-inventory-history">
@@ -192,6 +197,10 @@ function InventoryList({
   >('newest');
   const [page, setPage] = useState(1);
   const [adjusting, setAdjusting] = useState<Item | null>(null);
+  const funds = useFunds();
+  const [sending, setSending] = useState<Item | null>(null);
+  const [voiding, setVoiding] = useState<Item | null>(null);
+  const [reason, setReason] = useState('');
 
   const categories = [...new Set(items.map((item) => item.category))].sort((left, right) =>
     left.localeCompare(right, 'zh-CN'),
@@ -289,6 +298,26 @@ function InventoryList({
                 <AsyncButton className="outline" onClick={() => onSale(item)}>
                   售出此批
                 </AsyncButton>
+                {funds && (
+                  <AsyncButton className="outline" onClick={() => setSending(item)}>
+                    退给上家
+                  </AsyncButton>
+                )}
+                {funds &&
+                  item.batchId &&
+                  funds.ledger.fundOperations.some(
+                    (op) => op.action === 'purchase' && op.sourceId === item.batchId,
+                  ) && (
+                    <AsyncButton
+                      className="outline"
+                      onClick={() => {
+                        setReason('');
+                        setVoiding(item);
+                      }}
+                    >
+                      作废误录
+                    </AsyncButton>
+                  )}
               </div>
             </div>
           ))}
@@ -301,6 +330,27 @@ function InventoryList({
         pageSize={effectivePageSize}
         onPage={setPage}
       />
+      {sending && <SendDialog item={sending} close={() => setSending(null)} />}
+      {funds && voiding && (
+        <Modal title="作废误录采购" onClose={() => setVoiding(null)}>
+          <div className="fund-form">
+            <p>
+              {voiding.name} ·
+              仅限无后续操作的误录采购。将冲销付款，保留原行与历史。实际退货请用“退给上家”。
+            </p>
+            <Field label="作废原因" type="text" value={reason} set={setReason} />
+            <AsyncButton
+              className="danger"
+              onClick={async () => {
+                await funds.submit(voidPurchase(funds.ledger, voiding.id, reason));
+                setVoiding(null);
+              }}
+            >
+              确认作废
+            </AsyncButton>
+          </div>
+        </Modal>
+      )}
       {adjusting && (
         <InventoryAdjustmentModal
           item={adjusting}
@@ -329,6 +379,7 @@ function InventoryAdjustmentModal({
   const before = item.quantity ?? 1;
   const [kind, setKind] = useState<'stock_in' | 'adjustment'>('stock_in');
   const [amount, setAmount] = useState('1');
+  const [businessDate, setBusinessDate] = useState(dateKey());
   const [note, setNote] = useState('');
   const amountNumber = Number(amount);
   const after = kind === 'stock_in' ? before + amountNumber : amountNumber;
@@ -336,6 +387,10 @@ function InventoryAdjustmentModal({
   async function submit() {
     if (!Number.isSafeInteger(amountNumber) || amountNumber < 1) {
       notify(kind === 'stock_in' ? '补货数量必须是大于 0 的整数' : '盘点后的库存至少为 1');
+      return;
+    }
+    if (!isDateKey(businessDate) || businessDate < item.purchaseDate) {
+      notify('业务日期不能早于购入日期');
       return;
     }
     if (delta === 0) {
@@ -348,6 +403,8 @@ function InventoryAdjustmentModal({
         id: crypto.randomUUID(),
         itemId: item.id,
         kind,
+        businessDate,
+        sourceId: crypto.randomUUID(),
         quantityDelta: delta,
         quantityBefore: before,
         quantityAfter: after,
@@ -382,6 +439,7 @@ function InventoryAdjustmentModal({
               <option value="adjustment">盘点调整</option>
             </select>
           </label>
+          <FormInput label="业务日期" type="date" value={businessDate} onChange={setBusinessDate} />
           <FormInput
             label={kind === 'stock_in' ? '新增数量' : '盘点后数量'}
             type="number"

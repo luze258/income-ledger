@@ -1,3 +1,5 @@
+import { checkSnapshot } from './funds/snapshot';
+import { unopenedBook, type FundBook, type BackupV6 } from './funds/model';
 import { validateLedger, validatePurchase } from './orders';
 import {
   defaultFinance,
@@ -115,7 +117,8 @@ export function normalizeImportedItem(value: unknown): Item {
 export function parseJsonItems(input: string): ParsedImport {
   const document = JSON.parse(input);
   const isBackup = document?.format === 'income-ledger-backup';
-  if (isBackup && ![1, 2, 3, 4, 5].includes(document.version)) throw new Error('不支持的备份版本');
+  if (isBackup && ![1, 2, 3, 4, 5, 6].includes(document.version))
+    throw new Error('不支持的备份版本');
   const data = isBackup ? document.items : document;
   if (!Array.isArray(data)) throw new Error('JSON 顶层必须是记录数组');
   const items: Item[] = [];
@@ -126,6 +129,16 @@ export function parseJsonItems(input: string): ParsedImport {
       if (isBackup && (!value || typeof value.id !== 'string' || !value.id.trim()))
         throw new Error('备份缺少记录 ID');
       const row = normalizeImportedItem(value);
+      if (isBackup && document.version === 6) {
+        if (
+          !Number.isSafeInteger(value.createdAt) ||
+          !Array.isArray(value.tags) ||
+          value.tags.some((tag: unknown) => typeof tag !== 'string')
+        )
+          throw new Error('商品时间或标签无效');
+        for (const k of ['closedAt', 'closedReason', 'closedSourceId'] as const)
+          if (value[k] != null) Object.assign(row, { [k]: value[k] });
+      }
       if (!isBackup || document.version < 5) {
         for (const k of [
           'productId',
@@ -189,7 +202,12 @@ export function parseJsonItems(input: string): ParsedImport {
           !movement.id ||
           movementIds.has(movement.id) ||
           typeof movement.itemId !== 'string' ||
-          !['stock_in', 'adjustment', 'partial_sale'].includes(movement.kind) ||
+          ![
+            'stock_in',
+            'adjustment',
+            'partial_sale',
+            ...(document.version === 6 ? ['write_off', 'purchase_return'] : []),
+          ].includes(movement.kind) ||
           !Number.isSafeInteger(movement.quantityDelta) ||
           !Number.isSafeInteger(movement.quantityBefore) ||
           !Number.isSafeInteger(movement.quantityAfter) ||
@@ -224,7 +242,7 @@ export function parseJsonItems(input: string): ParsedImport {
         errors.push(String(error));
       }
     }
-    if (document.version === 5 && !errors.length) {
+    if (document.version >= 5 && !errors.length) {
       try {
         if (
           !document.categories.length ||
@@ -240,13 +258,14 @@ export function parseJsonItems(input: string): ParsedImport {
         )
           throw new Error('分类或图片映射不完整');
         for (const item of items) item.imageData = imageDataByItemId[item.id] ?? undefined;
-        validateLedger(items, finance, inventoryMovements);
+        if (document.version === 5) validateLedger(items, finance, inventoryMovements);
       } catch (error) {
         errors.push(String(error));
       }
     }
     if (!errors.length)
       backup = {
+        ...(document.version === 6 ? bookOf(document) : {}),
         finance,
         format: 'income-ledger-backup',
         version: document.version,
@@ -258,8 +277,23 @@ export function parseJsonItems(input: string): ParsedImport {
         imageDataByItemId: imageDataByItemId as Record<string, string | null> | undefined,
       };
   }
+  if (backup?.version === 6) checkSnapshot(backup);
+  if (backup && backup.version < 6 && backup.finance) delete backup.finance.monthlyGoalCents;
   if (isBackup && errors.length) throw new Error(errors.join('；'));
   return { items, errors, backup, missingIds };
+}
+
+export function bookOf(source: FundBook): FundBook {
+  const { fundOpening, fundOperations, fundEntries, fundObligations, purchaseReturns, fundChecks } =
+    source;
+  if (
+    fundOpening === undefined ||
+    [fundOperations, fundEntries, fundObligations, purchaseReturns, fundChecks].some(
+      (a) => !Array.isArray(a),
+    )
+  )
+    throw new Error('资金集合不完整');
+  return { fundOpening, fundOperations, fundEntries, fundObligations, purchaseReturns, fundChecks };
 }
 
 export function exportBackup(
@@ -268,10 +302,12 @@ export function exportBackup(
   templates: FeeTemplate[],
   inventoryMovements: InventoryMovement[] = [],
   finance = defaultFinance(),
+  book: FundBook = unopenedBook(),
 ) {
-  const backup: Backup = {
+  const backup: BackupV6 = {
+    ...bookOf(book),
     format: 'income-ledger-backup',
-    version: 5,
+    version: 6,
     finance,
     exportedAt: new Date().toISOString(),
     items,
@@ -280,7 +316,14 @@ export function exportBackup(
     inventoryMovements,
     imageDataByItemId: Object.fromEntries(items.map((item) => [item.id, item.imageData ?? null])),
   };
-  return JSON.stringify(backup, null, 2);
+  checkSnapshot(backup);
+  const encoded = JSON.stringify(
+    { ...backup, items: items.map(({ imageData, ...row }) => row) },
+    null,
+    2,
+  );
+  parseJsonItems(encoded);
+  return encoded;
 }
 
 export function parseCsvRows(input: string) {
@@ -440,31 +483,33 @@ export async function parseExcelItems(buffer: ArrayBuffer): Promise<ParsedImport
 }
 
 export function exportCsv(items: Item[]) {
-  const rows = items.map((item) => [
-    item.id,
-    item.name,
-    item.category,
-    item.status === 'sold' ? '已售出' : '库存中',
-    centsToYuan(item.purchaseCents),
-    item.quantity ?? 1,
-    item.purchaseDate,
-    item.expectedSaleCents == null ? '' : centsToYuan(item.expectedSaleCents),
-    item.platform ?? '',
-    item.saleCents == null ? '' : centsToYuan(item.saleCents),
-    item.saleDate ?? '',
-    centsToYuan(item.shippingCents),
-    centsToYuan(item.platformFeeCents),
-    centsToYuan(item.otherFeeCents),
-    item.tags.join('，'),
-    item.note ?? '',
-    item.status === 'sold' ? centsToYuan(profitCents(item)) : '',
-    item.status === 'sold'
-      ? marginPercent(item) == null
-        ? '不适用'
-        : `${marginPercent(item)!.toFixed(2)}%`
-      : '',
-    ...traceCells(item),
-  ]);
+  const rows = items
+    .filter((i) => i.closedAt == null)
+    .map((item) => [
+      item.id,
+      item.name,
+      item.category,
+      item.status === 'sold' ? '已售出' : '库存中',
+      centsToYuan(item.purchaseCents),
+      item.quantity ?? 1,
+      item.purchaseDate,
+      item.expectedSaleCents == null ? '' : centsToYuan(item.expectedSaleCents),
+      item.platform ?? '',
+      item.saleCents == null ? '' : centsToYuan(item.saleCents),
+      item.saleDate ?? '',
+      centsToYuan(item.shippingCents),
+      centsToYuan(item.platformFeeCents),
+      centsToYuan(item.otherFeeCents),
+      item.tags.join('，'),
+      item.note ?? '',
+      item.status === 'sold' ? centsToYuan(profitCents(item)) : '',
+      item.status === 'sold'
+        ? marginPercent(item) == null
+          ? '不适用'
+          : `${marginPercent(item)!.toFixed(2)}%`
+        : '',
+      ...traceCells(item),
+    ]);
   return (
     '\ufeff' +
     [[...HEADERS, '净收益', '成本利润率', ...extraHeaders], ...rows]
@@ -481,7 +526,7 @@ export async function exportExcel(items: Item[]) {
   const sheet = workbook.addWorksheet('商品明细', { views: [{ state: 'frozen', ySplit: 1 }] });
   const extendedHeaders = [...HEADERS, '净收益', '成本利润率', ...extraHeaders];
   sheet.addRow(extendedHeaders);
-  for (const item of items)
+  for (const item of items.filter((i) => i.closedAt == null))
     sheet.addRow([
       item.id,
       item.name,

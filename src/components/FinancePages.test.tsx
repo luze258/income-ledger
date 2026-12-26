@@ -118,6 +118,34 @@ describe('资金与回款页面边界', () => {
 });
 
 describe('分次到账的报表口径', () => {
+  it('统计页收到完整快照时不把关闭库存或回收站商品排入榜单', () => {
+    const stock: Item = {
+      id: 'stock',
+      name: '正常库存',
+      category: '测试',
+      tags: [],
+      status: 'in_stock',
+      purchaseCents: 100,
+      purchaseDate: '2026-10-01',
+      createdAt: 1,
+    };
+    const rows: Item[] = [
+      stock,
+      {
+        ...stock,
+        id: 'closed',
+        name: '已寄回',
+        closedAt: 2,
+        closedReason: 'purchase_return',
+        closedSourceId: 'ret',
+      },
+      { ...sale, name: '已删除交易', deletedAt: 3 },
+    ];
+    const html = renderToStaticMarkup(<Stats items={rows} view="ranking" />);
+    expect(html).toContain('正常库存');
+    expect(html).not.toContain('已寄回');
+    expect(html).not.toContain('已删除交易');
+  });
   const batch = { ...sale, purchaseCents: 40000, saleCents: 87000, quantity: 2 };
   const split = splitReceipt(batch, 1, 43500, '2026-10-05', 'received');
 

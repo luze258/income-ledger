@@ -1,4 +1,14 @@
 import { productOf, batchOf, protectedRow, mergeRows } from './orders';
+import { bookOf } from './importExport';
+import { FundPanel } from './funds/FundPanel';
+import { CashHistory } from './funds/CashHistory';
+import { AnalysisPage } from './funds/AnalysisPage';
+import { monthGoal } from './funds/analytics';
+import { FundContext } from './funds/controls';
+import { unopenedBook } from './funds/model';
+import { protectedFundRow, unpaid } from './funds/obligations';
+import { cashLedger, sum } from './funds/cash';
+import * as tx from './funds/transactions';
 import { Card, type ThemeName, type OperationLog } from './components/Shared';
 import { ItemModal, ItemDetailModal, SellModal } from './pages/ItemDialogs';
 import { SettingsPage } from './pages/SettingsPage';
@@ -17,6 +27,9 @@ import { Package, Plus, Tags, Trash2 } from 'lucide-react';
 import { dateKey, money } from './domain';
 
 import {
+  commitFundTransaction,
+  queryPendingRequest,
+  type FundChange,
   restoreBackup,
   saveTransaction,
   loadItemImage,
@@ -66,6 +79,7 @@ function LedgerApp() {
   const { notify, confirm } = useFeedback();
   const [items, setItems] = useState<Item[]>([]);
   const [finance, setFinance] = useState<FinanceState>(defaultFinance);
+  const [book, setBook] = useState(unopenedBook);
   const [savedCategories, setCategories] = useState<string[]>([]);
   const categories = [...new Set([...savedCategories, ...items.map((item) => item.category)])];
   const [templates, setTemplates] = useState<FeeTemplate[]>([]);
@@ -139,6 +153,52 @@ function LedgerApp() {
     () => localStorage.getItem('income-ledger-skip-recycle-confirm') === 'true',
   );
   const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
+  const ledger = { ...book, items, inventoryMovements, finance };
+  const goal = tab === '收益概览' && book.fundOpening ? monthGoal(items, finance, book) : undefined;
+  async function submit(cmd: FundChange) {
+    const balance = cashLedger(book)?.balanceCents ?? cmd.book.fundOpening?.openingCashCents ?? 0;
+    const change = sum(cmd.book.fundEntries.map((e) => e.amountCents));
+    const next = sum([balance, change]);
+    if (
+      next < 0 &&
+      change < 0 &&
+      !(await confirm(
+        '本次净支出 ' +
+          money(-change) +
+          '，预计账面现金 ' +
+          money(next) +
+          '。请确认已实际支付，余额将标记为待核对。',
+      ))
+    )
+      throw new Error('已取消，原账未变');
+    let result;
+    try {
+      result = await commitFundTransaction(cmd);
+    } catch (error) {
+      // 丢回执时只对已查到的同一请求取回结果，绝不重新生成业务。
+      const pending = await queryPendingRequest().catch(() => null);
+      if (
+        !pending?.result ||
+        pending.marker.epoch !== cmd.request.epoch ||
+        pending.marker.requestId !== cmd.request.requestId
+      )
+        throw error;
+      result = await commitFundTransaction(cmd);
+    }
+    const s = result.snapshot;
+    setBook(bookOf(s));
+    setItems(s.items);
+    setFinance(s.finance);
+    setInventoryMovements(s.inventoryMovements);
+    setCategories(s.categories);
+    setTemplates(s.templates);
+    setUndoAction(null);
+    notify(
+      (result.replay ? '已核对上次保存' : '已保存') +
+        ' · 账面经营现金 ' +
+        money(cashLedger(s)!.balanceCents),
+    );
+  }
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -184,6 +244,7 @@ function LedgerApp() {
   useEffect(() => {
     initializeStorage()
       .then(async (result) => {
+        setBook(bookOf(result));
         setFinance(result.finance);
         setItems(result.items);
         setCategories(result.categories);
@@ -196,8 +257,11 @@ function LedgerApp() {
       .catch((error) => setLoadError(String(error)));
   }, []);
 
-  const active = items.filter((item) => !item.deletedAt);
-  const trash = items.filter((item) => item.deletedAt);
+  const active = items.filter((item) => !item.deletedAt && item.closedAt == null);
+  const voided = new Set(
+    book.fundOperations.filter((o) => o.action === 'void_purchase').map((o) => o.sourceId),
+  );
+  const trash = items.filter((item) => item.deletedAt && !voided.has(batchOf(item)));
 
   async function upsert(item: ItemWrite, action = '更新商品', undoPrevious?: Item) {
     const previous = items.find((i) => i.id === item.id);
@@ -235,6 +299,8 @@ function LedgerApp() {
         id: crypto.randomUUID(),
         itemId: item.id,
         kind: 'stock_in',
+        businessDate: item.purchaseDate,
+        sourceId: item.batchId ?? 'legacy:' + item.id,
         quantityBefore: 0,
         quantityAfter: quantity,
         quantityDelta: quantity,
@@ -281,7 +347,9 @@ function LedgerApp() {
     }
   }
   function guardRemoval(ids: string[]) {
-    const linked = items.find((i) => ids.includes(i.id) && protectedRow(i, items, finance));
+    const linked = items.find(
+      (i) => ids.includes(i.id) && protectedFundRow(i, items, finance, book),
+    );
     if (linked)
       throw new Error(
         '无法删除关联明细，须保留订单、回款或售后来源 ' +
@@ -365,14 +433,15 @@ function LedgerApp() {
     if (importPreview.mode === 'replace' && (!importPreview.backup || importPreview.errors.length))
       throw new Error('完整恢复需要有效备份');
     if (importPreview.backup) {
-      await restoreBackup(importPreview.backup);
+      const restored = await restoreBackup(importPreview.backup);
+      setBook(bookOf(restored));
       setUndoAction(null);
       setImageRevisions({});
-      setItems(importPreview.backup.items);
-      setFinance(importPreview.backup.finance ?? defaultFinance());
-      setCategories(importPreview.backup.categories);
-      setTemplates(importPreview.backup.templates);
-      setInventoryMovements(importPreview.backup.inventoryMovements ?? []);
+      setItems(restored.items);
+      setFinance(restored.finance);
+      setCategories(restored.categories);
+      setTemplates(restored.templates);
+      setInventoryMovements(restored.inventoryMovements);
       setImportPreview(null);
       notify('完整备份已恢复，包含商品、图片、回收站、分类、费用模板和库存变动');
       return;
@@ -381,6 +450,16 @@ function LedgerApp() {
       ...importPreview.items.filter((i) => !items.some((old) => old.id === i.id)),
       ...items,
     ];
+    if (book.fundOpening) {
+      await submit(
+        tx.importDetails(
+          ledger,
+          next.filter((i) => !items.some((old) => old.id === i.id)),
+        ),
+      );
+      setImportPreview(null);
+      return;
+    }
     await replacePersistedItems(next);
     setUndoAction(null);
     setItems(next);
@@ -437,7 +516,7 @@ function LedgerApp() {
         </section>
       </main>
     );
-  return (
+  const content = (
     <div
       className="app ledger-app"
       data-theme={theme}
@@ -581,7 +660,7 @@ function LedgerApp() {
         {(tab === '当前库存' || tab === '库存变动记录') && (
           <InventoryPage
             historyOnly={tab === '库存变动记录'}
-            items={active}
+            items={tab === '库存变动记录' ? items : active}
             preferences={preferences}
             pageSize={preferences.pageSize}
             movements={inventoryMovements}
@@ -589,6 +668,32 @@ function LedgerApp() {
             onNewBatch={setBatchBase}
             onSale={setSellItem}
             onInventoryChange={async (item, movement) => {
+              if (book.fundOpening) {
+                const due = tx.purchaseDue(ledger, item);
+                const choice = due?.status === 'paid' ? 'covered' : 'increase';
+                const cmd = tx.adjustStock(
+                  ledger,
+                  movement,
+                  movement.kind === 'stock_in' ? choice : undefined,
+                );
+                if (movement.kind === 'stock_in' && due && due.status !== 'unknown') {
+                  const extra = item.purchaseCents * movement.quantityDelta;
+                  if (
+                    !(await confirm(
+                      choice === 'covered'
+                        ? '原付款是否已覆盖补录数量？未覆盖请先核实原付款或新增批次。'
+                        : '补录后应付增加 ' +
+                            money(extra) +
+                            '，尚欠 ' +
+                            money(unpaid(due) + extra) +
+                            '。确认只补数量，不扣现金？',
+                    ))
+                  )
+                    throw new Error('补录已取消');
+                }
+                await submit(cmd);
+                return;
+              }
               await recordInventoryMovement(item, movement);
               setUndoAction(null);
               setInventoryMovements((current) => [movement, ...current]);
@@ -603,10 +708,15 @@ function LedgerApp() {
         {(['收益概览', '月度报表', '年度报表', '排行榜'] as Page[]).includes(tab) && (
           <>
             {tab === '收益概览' && (
-              <ProfitGoal profit={financeSummary(items, finance).receivedProfit} />
+              <ProfitGoal
+                goal={finance.monthlyGoalCents}
+                onSave={(monthlyGoalCents) => onFinance({ ...finance, monthlyGoalCents })}
+                profit={goal?.profit ?? financeSummary(items, finance).receivedProfit}
+                data={goal}
+              />
             )}
             <Stats
-              items={active}
+              items={items}
               finance={finance}
               view={
                 tab === '月度报表'
@@ -619,6 +729,23 @@ function LedgerApp() {
               }
             />
           </>
+        )}
+        {tab === '经营分析' && (
+          <AnalysisPage
+            s={ledger}
+            onDetails={setDetailItem}
+            onOverview={() => navigate('资金概览')}
+          />
+        )}
+        {tab === '资金流水' && (
+          <CashHistory
+            s={ledger}
+            onDetails={setDetailItem}
+            onOverview={() => navigate('资金概览')}
+          />
+        )}
+        {tab === '资金概览' && (
+          <FundPanel ledger={ledger} submit={submit} onHistory={() => navigate('资金流水')} />
         )}
         {['资金概览', '回款管理', '售后记录'].includes(tab) && (
           <FinancePanel
@@ -695,19 +822,21 @@ function LedgerApp() {
             setAddOpen(false);
             setBatchBase(null);
           }}
-          onSave={async (draft) => {
-            await upsert(
-              {
-                ...draft,
-                productId: batchBase ? productOf(batchBase) : crypto.randomUUID(),
-                batchId: crypto.randomUUID(),
-                id: crypto.randomUUID(),
-                status: 'in_stock',
-                tags: draft.tags ?? [],
-                createdAt: Date.now(),
-              },
-              '添加商品',
-            );
+          onSave={async (draft, terms) => {
+            const item: ItemWrite = {
+              ...draft,
+              productId: batchBase ? productOf(batchBase) : crypto.randomUUID(),
+              batchId: crypto.randomUUID(),
+              id: crypto.randomUUID(),
+              status: 'in_stock',
+              tags: draft.tags ?? [],
+              createdAt: Date.now(),
+            };
+            if (book.fundOpening) {
+              await submit(
+                tx.purchase(ledger, { ...item, imageData: item.imageData ?? undefined }, terms!),
+              );
+            } else await upsert(item, '添加商品');
             setAddOpen(false);
             setBatchBase(null);
           }}
@@ -717,11 +846,15 @@ function LedgerApp() {
         <ItemModal
           title="编辑商品"
           item={editItem}
-          locked={protectedRow(editItem, items, finance)}
+          locked={!!book.fundOpening || protectedRow(editItem, items, finance)}
           categories={categories}
           onClose={() => setEditItem(null)}
           onSave={async (draft) => {
-            await upsert({ ...editItem, ...draft }, '编辑商品', editItem);
+            const { name, category, tags, note, imageData } = draft;
+            const edit = book.fundOpening
+              ? { name, category, tags, note, ...(imageData !== undefined ? { imageData } : {}) }
+              : draft;
+            await upsert({ ...editItem, ...edit }, '编辑商品', editItem);
             setEditItem(null);
           }}
         />
@@ -733,7 +866,12 @@ function LedgerApp() {
           finance={finance}
           templates={templates}
           onClose={() => setSellItem(null)}
-          onSave={async (updates, logs) => {
+          onSave={async (updates, logs, input, selection, fees) => {
+            if (book.fundOpening) {
+              await submit(tx.sale(ledger, updates, logs, input, selection, fees));
+              setSellItem(null);
+              return;
+            }
             await saveTransaction(updates, logs);
             setItems((current) => mergeRows(current, updates));
             setInventoryMovements((current) => [...logs, ...current]);
@@ -793,6 +931,11 @@ function LedgerApp() {
       )}
     </div>
   );
+  return (
+    <FundContext.Provider value={book.fundOpening ? { ledger, submit } : null}>
+      {content}
+    </FundContext.Provider>
+  );
 }
 
 function ImportPreviewModal({
@@ -814,6 +957,7 @@ function ImportPreviewModal({
         skipped: preview.skipped + suspectedIds.size,
       }
     : preview;
+  const funds = React.useContext(FundContext);
   return (
     <Modal title="导入预览" onClose={onClose}>
       <div className="preview-grid">
@@ -842,12 +986,16 @@ function ImportPreviewModal({
       )}
       {!preview.backup && (
         <div className="warning-box">
+          {funds && <p>导入不自动扣款。新增的有成本明细进入待确认，核实原采购前不计入应付。</p>}
           明细合并仅新增记录，已有 ID
           跳过。采购与平台单号作为文本保留，批次、订单和回款按未关联处理。需要保留完整关系请使用完整备份。
         </div>
       )}
       {preview.backup && (
         <div className="warning-box">
+          {preview.backup.version !== 6 && (
+            <strong>旧备份会清除当前资金流水、期初和月目标，恢复为未开账。请先导出现账。 </strong>
+          )}
           完整恢复会替换资金、售后、订单、回款、全部商品（含回收站）、
           {preview.backup.categories.length} 个分类和 {preview.backup.templates.length} 个费用模板。
           {preview.backup.version === 1

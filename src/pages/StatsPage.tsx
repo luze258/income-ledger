@@ -1,5 +1,9 @@
 import { tradeStats } from '../orders';
 import { financeSummary, defaultFinance } from '../finance';
+import { useFunds } from '../funds/controls';
+import { operatingSummary } from '../funds/capital';
+import { reportDates, type monthGoal } from '../funds/analytics';
+import { ProfitBreakdown, GoalHint } from '../funds/Summary';
 import type { FinanceState } from '../types';
 import React, { useState } from 'react';
 
@@ -21,20 +25,36 @@ import { AsyncButton } from '../actions';
 
 import { Card, Title, Empty, FormInput, categoryColor } from '../components/Shared';
 
-export function ProfitGoal({ profit }: { profit: number }) {
-  const [target, setTarget] = useState(() =>
-    Number(localStorage.getItem('income-ledger-profit-goal') || 0),
-  );
+export function ProfitGoal({
+  profit,
+  data,
+  goal,
+  onSave,
+}: {
+  profit: number;
+  data?: ReturnType<typeof monthGoal>;
+  goal?: number;
+  onSave: (goal: number) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState('');
+  const target = goal ?? 0;
   const [editing, setEditing] = useState(false);
   const percent = target > 0 ? Math.min(100, Math.max(0, (profit / target) * 100)) : 0;
   return (
     <section className="panel goal-panel">
       <div className="panel-title">
         <div>
-          <h2>本月利润目标（已回款净收益）</h2>
-          <span>{target ? `已完成 ${percent.toFixed(0)}%` : '设置目标后显示完成进度'}</span>
+          <h2>本月利润目标（{data ? '已确认净收益' : '已回款净收益'}）</h2>
+          <span>{goal != null ? `已完成 ${percent.toFixed(0)}%` : '设置目标后显示完成进度'}</span>
         </div>
-        <AsyncButton className="outline" onClick={() => setEditing((value) => !value)}>
+        <AsyncButton
+          className="outline"
+          onClick={async () => {
+            if (editing) await onSave(yuanToCents(draft || '0'));
+            else setDraft(goal == null ? '' : centsToYuan(goal));
+            setEditing(!editing);
+          }}
+        >
           {editing ? '完成' : '设置目标'}
         </AsyncButton>
       </div>
@@ -43,26 +63,23 @@ export function ProfitGoal({ profit }: { profit: number }) {
           aria-label="本月利润目标（元）"
           type="number"
           min="0"
-          defaultValue={target ? centsToYuan(target) : ''}
-          onChange={(event) => {
-            const value = yuanToCents(event.target.value || '0');
-            setTarget(value);
-            localStorage.setItem('income-ledger-profit-goal', String(value));
-          }}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
         />
       )}
       <div className="goal-track">
         <i style={{ width: `${percent}%` }} />
       </div>
       <b>
-        {money(profit)} / {target ? money(target) : '未设置'}
+        {money(profit)} / {goal != null ? money(target) : '未设置'}
       </b>
+      {data && <GoalHint data={data} />}
     </section>
   );
 }
 
 export function Stats({
-  items,
+  items: allItems,
   finance = defaultFinance(),
   view,
 }: {
@@ -70,11 +87,16 @@ export function Stats({
   finance?: FinanceState;
   view: 'overview' | 'month' | 'year' | 'ranking';
 }) {
+  const funds = useFunds();
+  const extraDates = funds ? reportDates(funds.ledger) : [];
+  // 经营分析需要 allItems 追溯关闭行，日常榜单和销售统计只显示有效行。
+  const items = allItems.filter((i) => !i.deletedAt && i.closedAt == null);
   const sold = items.filter((x) => x.status === 'sold');
   const periods = (length: number) => {
     const rows = length === 7 ? monthlySummary(sold) : yearlySummary(sold);
     const keys = new Set([
       ...rows.map((i) => i.period),
+      ...extraDates.map((d) => d.slice(0, length)),
       ...sold.map((i) => i.receivedDate?.slice(0, length)),
       ...finance.afterSales.flatMap((a) => [
         a.date.slice(0, length),
@@ -165,16 +187,16 @@ export function Stats({
             ))}
             {!platformGroups.length && <Empty text="暂无平台销售数据" />}
           </div>
-          <ReportTable items={items} finance={finance} rows={monthly.slice(0, 12)} />
+          <ReportTable items={allItems} finance={finance} rows={monthly.slice(0, 12)} />
         </>
       )}
       {(view === 'month' || view === 'year') && (
         <>
           <Title
             title={view === 'month' ? '月度报表' : '年度报表'}
-            note={`${reportRows.length} 个周期 · 按售出日期 · 金额单位：元`}
+            note={`${reportRows.length} 个周期 · 销售按售出日，收益按到账及损益发生日 · 金额单位为元`}
           />
-          <ReportTable items={items} finance={finance} rows={reportRows} />
+          <ReportTable items={allItems} finance={finance} rows={reportRows} />
         </>
       )}
       {view === 'ranking' && (
@@ -323,6 +345,7 @@ function ReportTable({
   finance: FinanceState;
   rows: ReturnType<typeof monthlySummary>;
 }) {
+  const funds = useFunds();
   return (
     <>
       <p className="report-scroll-hint">左右滚动查看完整报表，也可聚焦表格后使用方向键。</p>
@@ -340,7 +363,10 @@ function ReportTable({
           <b>销售净利率</b>
         </div>
         {rows.map((row) => {
-          const totals = financeSummary(items, finance, row.period);
+          const data =
+            funds &&
+            operatingSummary(funds.ledger.items, funds.ledger.finance, funds.ledger, row.period);
+          const totals = data?.legacy ?? financeSummary(items, finance, row.period);
           return (
             <div key={row.period}>
               <div className="report-row">
@@ -357,10 +383,14 @@ function ReportTable({
                 </span>
               </div>
               <Counts stats={tradeStats(items, row.period)} />
-              <div className="trade-counts">
-                已确认回款净收益 {money(totals.receivedProfit)} · 待核对收益{' '}
-                {money(totals.unreconciledProfit)}
-              </div>
+              {data ? (
+                <ProfitBreakdown data={data} />
+              ) : (
+                <div className="trade-counts">
+                  已确认回款净收益 {money(totals.receivedProfit)} · 待核对收益{' '}
+                  {money(totals.unreconciledProfit)}
+                </div>
+              )}
             </div>
           );
         })}

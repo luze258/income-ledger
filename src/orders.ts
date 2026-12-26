@@ -1,5 +1,7 @@
 import {
   calculateSale,
+  availableStock,
+  isClosed,
   dateKey,
   isDateKey,
   profitCents,
@@ -37,12 +39,10 @@ const compare = (a: Item, b: Item) =>
   a.createdAt - b.createdAt ||
   a.id.localeCompare(b.id);
 export const orderedStock = (items: Item[], target: Item) =>
-  items
-    .filter((i) => !i.deletedAt && i.status === 'in_stock' && productOf(i) === productOf(target))
-    .sort(compare);
+  items.filter((i) => availableStock(i) && productOf(i) === productOf(target)).sort(compare);
 export function fifo(items: Item[], count: number): Selection {
   const selected: Selection = {};
-  for (const i of items.slice().sort(compare)) {
+  for (const i of items.filter(availableStock).sort(compare)) {
     if (count <= 0) break;
     selected[i.id] = Math.min(count, i.quantity ?? 1);
     count -= selected[i.id];
@@ -63,7 +63,7 @@ function selectedRows(items: Item[], selection: Selection) {
     throw new Error('请选择有效明细');
   for (const i of selected) {
     const n = selection[i.id];
-    if (i.deletedAt || !Number.isSafeInteger(n) || n < 1 || n > (i.quantity ?? 1))
+    if (isClosed(i) || i.deletedAt || !Number.isSafeInteger(n) || n < 1 || n > (i.quantity ?? 1))
       throw new Error('所选数量无效或超过可用数量');
   }
   return selected;
@@ -131,6 +131,8 @@ export function sell(items: Item[], selection: Selection, input: Sale) {
       orderId,
       itemId: source.id,
       kind: 'partial_sale',
+      businessDate: input.date,
+      sourceId: orderId,
       quantityBefore: before,
       quantityAfter: remaining,
       quantityDelta: -n,
@@ -286,6 +288,7 @@ export function tradeStats(items: Item[], period = '') {
 }
 export function protectedRow(i: Item, rows: Item[], state: FinanceState) {
   return !!(
+    isClosed(i) ||
     i.orderId ||
     i.receiptId ||
     state.afterSales.some((a) => a.itemId === i.id || a.returnedItemId === i.id) ||

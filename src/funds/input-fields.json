@@ -1,0 +1,50 @@
+{
+  "amounts": {
+    "unitSaleCents": "natural",
+    "unitPurchaseCents": "natural",
+    "shippingCents": "natural",
+    "otherFeeCents": "natural",
+    "platformFeeValue": "natural",
+    "platformFeeCents": "natural",
+    "receivedCents": "natural",
+    "refundCents": "natural",
+    "inventoryLossCents": "natural",
+    "cashExpenseCents": "natural",
+    "otherLossCents": "natural",
+    "waivedCents": "natural",
+    "bookCents": "integer",
+    "observedCents": "integer"
+  },
+  "choices": {
+    "shippingMode": ["per_order", "per_unit"],
+    "otherFeeMode": ["per_order", "per_unit"],
+    "platformFeeMode": ["fixed", "percent"],
+    "shippingPayment": ["paid", "pending"],
+    "otherPayment": ["paid", "pending"],
+    "shippingBasis": ["included", "new"],
+    "otherBasis": ["included", "new"],
+    "receiptBasis": ["included", "new"],
+    "paymentBasis": ["included", "new"],
+    "targetId": "text",
+    "channel": "text",
+    "productId": "text",
+    "paymentStatus": ["pending", "received"],
+    "platform": "text",
+    "externalOrderNo": "text",
+    "settlementReason": "text"
+  },
+  "dates": {
+    "receivedDate": "date",
+    "shippingPaidDate": "date",
+    "otherPaidDate": "date",
+    "refundDate": "date",
+    "recoveredDate": "date",
+    "settledDate": "date"
+  },
+  "flags": {
+    "deductedFromReceipt": "boolean",
+    "confirmWaiver": "boolean",
+    "shortcutRefund": "boolean",
+    "settle": "boolean"
+  }
+}

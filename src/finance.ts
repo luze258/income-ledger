@@ -1,5 +1,14 @@
 import type { AfterSale, FinanceState, Item } from './types';
-import { dateKey, isDateKey, parseDateKey, profitCents, proportion } from './domain';
+import {
+  dateKey,
+  isDateKey,
+  parseDateKey,
+  profitCents,
+  proportion,
+  isClosed,
+  availableStock,
+  safeInteger,
+} from './domain';
 
 export const defaultFinance = (): FinanceState => ({ capitalLimitCents: 800000, afterSales: [] });
 export const paymentStatus = (item: Pick<Item, 'paymentStatus'>) =>
@@ -80,7 +89,8 @@ export function receiptReconciliation(item: Item, state: FinanceState, rows: Ite
 
 /** 退款和收回可能发生在不同日期，是否仍占用本金取决于实际收回数量。 */
 export function hasOverduePrincipal(item: Item, state: FinanceState, today: string) {
-  if (item.deletedAt || elapsedDays(occupiedFrom(item), today) <= 15) return false;
+  if (isClosed(item) || item.deletedAt || elapsedDays(occupiedFrom(item), today) <= 15)
+    return false;
   if (item.status === 'in_stock') return principal(item) > 0;
   return paymentStatus(item) === 'pending' && outstandingPrincipal(item, state) > 0;
 }
@@ -88,7 +98,7 @@ export function hasOverduePrincipal(item: Item, state: FinanceState, today: stri
 export function financeReminders(items: Item[], state: FinanceState, today = dateKey()) {
   const overdue = items.filter((item) => hasOverduePrincipal(item, state, today));
   const oldStock = items.filter(
-    (i) => !i.deletedAt && i.status === 'in_stock' && elapsedDays(i.purchaseDate, today) > 30,
+    (i) => availableStock(i) && elapsedDays(i.purchaseDate, today) > 30,
   );
   return { overdue, oldStock };
 }
@@ -213,8 +223,24 @@ export function adjustmentProfit(a: AfterSale, item?: Item) {
     (a.kind === 'return' && a.recoveredDate ? (item?.purchaseCents ?? 0) * a.quantity : 0)
   );
 }
-export function financeSummary(items: Item[], state: FinanceState, month = dateKey().slice(0, 7)) {
-  const active = items.filter((i) => !i.deletedAt);
+/** 平台内扣的退款由售后分项扣除，交易分项先还原这部分。 */
+export function transactionReceivedProfit(i: Item, state: FinanceState) {
+  return state.afterSales
+    .filter((a) => a.itemId === i.id && a.deductedFromReceipt)
+    .reduce((sum, a) => safeInteger(sum + a.refundCents), safeInteger(receivedProfit(i)));
+}
+export type Period = string | { from: string; through: string };
+export const inPeriod = (date: string | undefined, period: Period) =>
+  !!date &&
+  (typeof period === 'string'
+    ? date.startsWith(period)
+    : date >= period.from && date <= period.through);
+export function financeSummary(
+  items: Item[],
+  state: FinanceState,
+  month: Period = dateKey().slice(0, 7),
+) {
+  const active = items.filter((i) => !i.deletedAt && !isClosed(i));
   const sold = active.filter((i) => i.status === 'sold');
   const pending = sold.filter((i) => paymentStatus(i) === 'pending');
   const historical = sold.filter((i) => paymentStatus(i) === 'historical');
@@ -242,29 +268,27 @@ export function financeSummary(items: Item[], state: FinanceState, month = dateK
     const item = items.find((i) => i.id === a.itemId);
     return (
       s +
-      (a.date.startsWith(month) ? -a.refundCents - a.lossCents : 0) +
-      (a.recoveredDate?.startsWith(month) ? (item?.purchaseCents ?? 0) * a.quantity : 0)
+      (inPeriod(a.date, month) ? -a.refundCents - a.lossCents : 0) +
+      (inPeriod(a.recoveredDate, month) ? (item?.purchaseCents ?? 0) * a.quantity : 0)
     );
   }, 0);
   const monthReceived = sold.filter(
-    (i) => paymentStatus(i) === 'received' && i.receivedDate?.startsWith(month),
+    (i) => paymentStatus(i) === 'received' && inPeriod(i.receivedDate, month),
   );
-  const baseReceivedProfit = (i: Item) =>
-    receivedProfit(i) +
-    state.afterSales
-      .filter((a) => a.itemId === i.id && a.deductedFromReceipt)
-      .reduce((sum, a) => sum + a.refundCents, 0);
+  const baseReceivedProfit = (i: Item) => transactionReceivedProfit(i, state);
+  const transactionProfit = monthReceived
+    .filter((i) => !suspended.has(i))
+    .reduce((sum, i) => safeInteger(sum + baseReceivedProfit(i)), 0);
   return {
+    transactionProfit,
+    adjustments: safeInteger(adjustments),
     soldProfit: sold
-      .filter((i) => i.saleDate?.startsWith(month))
+      .filter((i) => inPeriod(i.saleDate, month))
       .reduce((s, i) => s + profitCents(i), 0),
-    receivedProfit:
-      monthReceived
-        .filter((i) => !suspended.has(i))
-        .reduce((sum, i) => sum + baseReceivedProfit(i), 0) + adjustments,
+    receivedProfit: safeInteger(transactionProfit + adjustments),
     unreconciledProfit: monthReceived
       .filter((i) => suspended.has(i))
-      .reduce((sum, i) => sum + baseReceivedProfit(i), 0),
+      .reduce((sum, i) => safeInteger(sum + baseReceivedProfit(i)), 0),
     pendingAmount: pending.reduce((s, i) => s + outstandingReceipt(i, state), 0),
     historicalAmount: historical.reduce((s, i) => s + outstandingReceipt(i, state), 0),
     historicalPrincipal,

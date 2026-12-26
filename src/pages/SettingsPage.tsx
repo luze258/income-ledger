@@ -6,14 +6,13 @@ import { openPath } from '@tauri-apps/plugin-opener';
 import { Trash2 } from 'lucide-react';
 import { buildImportPreview, centsToYuan, dateKey, money, yuanToCents } from '../domain';
 import {
-  exportBackup,
   exportCsv,
   exportExcel,
   parseCsvItems,
   parseExcelItems,
   parseJsonItems,
 } from '../importExport';
-import { isTauriRuntime, loadBackupItems, type StorageBackend } from '../storage';
+import { isTauriRuntime, exportStoredBackup, type StorageBackend } from '../storage';
 import type { FeeTemplate, ImportPreview, InventoryMovement, Item, FinanceState } from '../types';
 import { AsyncButton } from '../actions';
 
@@ -291,13 +290,7 @@ export function SettingsPage({
                     `收益账本备份-${dateKey()}.json`,
                     'json',
                     'JSON 备份',
-                    exportBackup(
-                      await loadBackupItems(),
-                      categories,
-                      templates,
-                      inventoryMovements,
-                      finance,
-                    ),
+                    await exportStoredBackup(),
                     'application/json',
                   )
                 )

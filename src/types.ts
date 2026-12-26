@@ -1,6 +1,9 @@
 export type ItemStatus = 'in_stock' | 'sold';
 
 export type Item = {
+  closedAt?: number;
+  closedReason?: 'write_off' | 'purchase_return';
+  closedSourceId?: string;
   productId?: string;
   batchId?: string;
   channel?: string;
@@ -50,11 +53,14 @@ export type ItemWrite = Omit<Item, 'imageData'> & {
 };
 
 /** 库存变动仅追加，不覆盖既有商品，以便库存与成本能被追溯。 */
-export type InventoryMovementKind = 'stock_in' | 'adjustment' | 'partial_sale';
+export type InventoryMovementKind =
+  'stock_in' | 'adjustment' | 'partial_sale' | 'write_off' | 'purchase_return';
 export type PerOrderOrUnit = 'per_order' | 'per_unit';
 export type FixedOrPercent = 'fixed' | 'percent';
 
 export type InventoryMovement = {
+  businessDate?: string;
+  sourceId?: string;
   orderId?: string;
   id: string;
   itemId: string;
@@ -85,7 +91,8 @@ export type FeeTemplate = {
   createdAt: number;
 };
 
-export type Backup = {
+export type Backup = LegacyBackup | import('./funds/model').BackupV6;
+export type LegacyBackup = {
   format: 'income-ledger-backup';
   version: 1 | 2 | 3 | 4 | 5;
   exportedAt: string;
@@ -114,6 +121,7 @@ export type AfterSale = {
   recoveredDate?: string;
 };
 export type FinanceState = {
+  monthlyGoalCents?: number;
   capitalLimitCents: number;
   cashCents?: number;
   cashCheckedDate?: string;

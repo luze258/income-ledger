@@ -1,4 +1,8 @@
 import { type Page } from '../navigation';
+import { useFunds } from '../funds/controls';
+import { monthGoal } from '../funds/analytics';
+import { GoalHint } from '../funds/Summary';
+import { cashLedger } from '../funds/cash';
 
 import { financeSummary, financeReminders, paymentStatus, receiptReconciliation } from '../finance';
 
@@ -36,10 +40,15 @@ export function Dashboard({
   onNavigate: (page: Page) => void;
   onOpenProducts: (jump: ProductJump) => void;
 }) {
-  const items = allItems.filter((item) => !item.deletedAt);
+  const items = allItems.filter((item) => !item.deletedAt && item.closedAt == null);
   const summary = financeSummary(allItems, finance);
+  const funds = useFunds()?.ledger;
+  const cash = funds && cashLedger(funds);
+  const last = funds?.fundChecks[funds.fundChecks.length - 1];
+  const goal = funds && monthGoal(allItems, finance, funds);
+  const confirmed = goal?.profit ?? summary.receivedProfit;
   const reminders = financeReminders(allItems, finance);
-  const target = Number(localStorage.getItem('income-ledger-profit-goal') || 0);
+  const target = finance.monthlyGoalCents;
   const months = Array.from({ length: 6 }, (_, index) => {
     const key = monthKeyOffset(-5 + index);
     return {
@@ -59,15 +68,15 @@ export function Dashboard({
       <div className="cards dashboard-metrics">
         <Card title="本月售出净收益" value={money(summary.soldProfit)} icon={<TrendingUp />} />
         <Card
-          title="本月已确认回款净收益"
-          value={money(summary.receivedProfit)}
+          title={funds ? '本月已确认净收益' : '本月已确认回款净收益'}
+          value={money(confirmed)}
           icon={<Wallet />}
         />
         <Card title="当前营运占用" value={money(summary.occupied)} icon={<Boxes />} />
       </div>
       <div className="metric-notes">
         <span>按售出日 · 含待回款</span>
-        <span>按到账日及售后调整日</span>
+        <span>{funds ? '按到账日，计入售后、费用及退货损失' : '按到账日及售后调整日'}</span>
         <span>库存成本 + 待回款本金</span>
       </div>
       <section className="phase2-secondary" aria-label="资金状态">
@@ -92,13 +101,26 @@ export function Dashboard({
           <span>本月到账 · 差额未解释</span>
         </div>
         <div>
-          <small>现金余额</small>
-          <b>{finance.cashCents == null ? '尚未核对' : money(finance.cashCents)}</b>
-          <span>
-            {finance.cashCheckedDate
-              ? `人工核对 · ${finance.cashCheckedDate}`
-              : '需人工核对 · 无核对日期'}
-          </span>
+          {cash ? (
+            <>
+              <small>账面经营现金</small>
+              <b className={cash.needsReview ? 'loss' : ''}>{money(cash.balanceCents)}</b>
+              <AsyncButton className="text-button" onClick={() => onNavigate('资金概览')}>
+                {cash.needsReview ? '负余额待核对 · ' : ''}
+                {last ? '最近核对 ' + last.businessDate : '尚未核对'} →
+              </AsyncButton>
+            </>
+          ) : (
+            <>
+              <small>现金余额</small>
+              <b>{finance.cashCents == null ? '尚未核对' : money(finance.cashCents)}</b>
+              <span>
+                {finance.cashCheckedDate
+                  ? `人工核对 · ${finance.cashCheckedDate}`
+                  : '需人工核对 · 无核对日期'}
+              </span>
+            </>
+          )}
         </div>
       </section>
       <div className="phase2-workspace">
@@ -235,21 +257,23 @@ export function Dashboard({
         </section>
       </div>
       <p className="phase2-boundary">
-        占用从付款日起算，缺失时按购入日估算。历史回款待确认独立保留，不计新业务待回款与营运占用。现金余额需人工核对，不据此推算可用资金。
+        占用从付款日起算，缺失时按购入日估算。历史回款待确认独立保留，不计新业务待回款与营运占用。
+        {funds ? '账面现金只反映已登记的经营收付。' : '现金余额需人工核对，不据此推算可用资金。'}
       </p>
       <div className="goal-summary">
         <span>
-          本月回款收益目标：
-          {target ? `${money(summary.receivedProfit)} / ${money(target)}` : '未设置'}
+          {funds ? '本月已确认净收益目标 ' : '本月回款收益目标：'}
+          {target != null ? `${money(confirmed)} / ${money(target)}` : '未设置'}
+          {goal && <GoalHint data={goal} />}
         </span>
         <AsyncButton className="text-button" onClick={() => onNavigate('收益概览')}>
           调整目标
         </AsyncButton>
-        {target > 0 && (
+        {target != null && target > 0 && (
           <div className="goal-track">
             <i
               style={{
-                width: `${Math.min(100, Math.max(0, (summary.receivedProfit / target) * 100))}%`,
+                width: `${Math.min(100, Math.max(0, (confirmed / target) * 100))}%`,
               }}
             />
           </div>

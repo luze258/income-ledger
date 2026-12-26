@@ -1,0 +1,5 @@
+{"businessDate":"2026-10-25","selection":{"A":1,"B":2},"amounts":{"otherFeeCents":30,"platformFeeValue":500,"receivedCents":28500,"shippingCents":200,"unitSaleCents":10000},"choices":{"externalOrderNo":"0001","otherFeeMode":"per_unit","otherPayment":"pending","paymentStatus":"received","platform":"合成","platformFeeMode":"percent","shippingMode":"per_order","shippingPayment":"paid"},"dates":{"receivedDate":"2026-10-26","shippingPaidDate":"2026-10-25"}}
+{"businessDate":"2026-10-25","amounts":{"cashExpenseCents":10,"inventoryLossCents":20,"otherLossCents":5,"refundCents":300},"flags":{"deductedFromReceipt":false}}
+{"businessDate":"2026-10-25","amountCents":0,"openingPayments":{"2":"included","10":"pending","legacy:原行":"unknown"}}
+{"businessDate":"2026-10-25","quantity":1,"amounts":{"refundCents":2000,"shippingCents":100},"choices":{"shippingPayment":"pending"},"dates":{"refundDate":"2026-10-25"},"flags":{"shortcutRefund":true}}
+{"businessDate":"2026-10-25","amounts":{"bookCents":-100,"observedCents":0}}

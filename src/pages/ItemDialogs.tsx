@@ -11,6 +11,10 @@ import {
 import { occupiedLabel } from '../finance';
 import { paymentStatus, receiptReconciliation, validatePayment } from '../finance';
 import React, { useEffect, useState } from 'react';
+import { BasisField, PaymentFields, useFunds } from '../funds/controls';
+import { RelatedCash } from '../funds/FundPanel';
+import type { Terms, Fees, Basis } from '../funds/transactions';
+import type { Sale } from '../orders';
 
 import { Image as ImageIcon } from 'lucide-react';
 import {
@@ -51,8 +55,10 @@ export function ItemModal({
   locked?: boolean;
   categories: string[];
   onClose: () => void;
-  onSave: (item: Omit<ItemWrite, 'id' | 'status' | 'createdAt'>) => Promise<void>;
+  onSave: (item: Omit<ItemWrite, 'id' | 'status' | 'createdAt'>, terms: Terms) => Promise<void>;
 }) {
+  const funds = useFunds();
+  const [terms, setTerms] = useState<Terms>({ status: 'paid' });
   const { run } = useAction();
   const { notify, confirm } = useFeedback();
   const source = item ?? base;
@@ -110,6 +116,14 @@ export function ItemModal({
       })
       .catch((error) => notify(error instanceof Error ? error.message : '图片处理失败'));
   }
+  let previewCost = 0;
+  if (funds && !item && form.purchase)
+    try {
+      const cost = yuanToCents(form.purchase) * Number(form.quantity);
+      if (Number.isSafeInteger(cost) && cost > 0) previewCost = cost;
+    } catch {
+      /* 提交时提示输入错误 */
+    }
   async function submit() {
     try {
       if (!isDateKey(form.purchaseDate)) {
@@ -167,7 +181,7 @@ export function ItemModal({
       )
         return;
       if (item) validatePayment({ ...item, ...draft });
-      await onSave(draft);
+      await onSave(draft, terms);
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error));
     }
@@ -216,20 +230,33 @@ export function ItemModal({
               value={form.channel}
               onChange={(v) => set('channel', v)}
             />
-            <FormInput
-              label="实际付款日期（可选）"
-              type="date"
-              value={form.paidDate}
-              onChange={(v) => set('paidDate', v)}
-            />
+            {(!funds || item) && (
+              <FormInput
+                label="实际付款日期（可选）"
+                type="date"
+                value={form.paidDate}
+                onChange={(v) => set('paidDate', v)}
+              />
+            )}
           </div>
           {item?.batchId && item.status === 'in_stock' && (
             <small>数量变动请在当前库存按批次补录或盘点。</small>
           )}
-          <small>
-            {form.paidDate ? '付款日起算' : '未填付款日，资金占用按购入日估算'}
-            {form.saleDate && form.paidDate > form.saleDate ? ' · 注意，付款晚于售出' : ''}
-          </small>
+          {funds && !item ? (
+            <PaymentFields
+              label="采购货款"
+              amount={previewCost}
+              date={form.purchaseDate}
+              value={terms}
+              onChange={setTerms}
+              allowUnknown
+            />
+          ) : (
+            <small>
+              {form.paidDate ? '付款日起算' : '未填付款日，资金占用按购入日估算'}
+              {form.saleDate && form.paidDate > form.saleDate ? ' · 注意，付款晚于售出' : ''}
+            </small>
+          )}
         </fieldset>
         <div className="two">
           <label>
@@ -253,6 +280,7 @@ export function ItemModal({
           </summary>
           <FormInput
             label="预计售价（元，可选）"
+            disabled={!!funds && !!item}
             type="number"
             value={form.expectedSale}
             onChange={(v) => set('expectedSale', v)}
@@ -618,14 +646,19 @@ export function ItemDetailModal({
         aria-labelledby="detail-tab-history"
         hidden={section !== 'history'}
       >
+        <RelatedCash item={item} />
         <h3>库存变动</h3>
         {movements.slice(0, 8).map((movement) => (
           <div className="detail-log" key={movement.id}>
-            {movement.kind === 'stock_in'
-              ? '补货入库'
-              : movement.kind === 'adjustment'
-                ? '盘点调整'
-                : '销售出库'}{' '}
+            {
+              {
+                stock_in: '入库',
+                adjustment: '盘点调整',
+                partial_sale: '销售出库',
+                write_off: '库存报损',
+                purchase_return: '采购退货',
+              }[movement.kind]
+            }{' '}
             {movement.quantityDelta > 0 ? '+' : ''}
             {movement.quantityDelta} 件（{movement.quantityBefore} → {movement.quantityAfter}）
             <small>
@@ -675,8 +708,18 @@ export function SellModal({
   items: Item[];
   finance: FinanceState;
   onClose: () => void;
-  onSave: (updates: Item[], logs: InventoryMovement[]) => Promise<void>;
+  onSave: (
+    updates: Item[],
+    logs: InventoryMovement[],
+    input: Sale,
+    selection: Selection,
+    terms: Fees,
+  ) => Promise<void>;
 }) {
+  const funds = useFunds();
+  const [shipping, setShipping] = useState<Terms>({ status: 'pending' });
+  const [other, setOther] = useState<Terms>({ status: 'pending' });
+  const [receiptBasis, setReceiptBasis] = useState<Basis>();
   const [payment, setPayment] = useState<Partial<Item>>({ paymentStatus: 'pending' });
   const { run } = useAction();
   const [form, setForm] = useState({
@@ -716,8 +759,8 @@ export function SellModal({
   const stock = orderedStock(items, item);
   const [selection, select] = useState<Selection>({ [item.id]: item.quantity ?? 1 });
   const [wanted, setWanted] = useState(String(item.quantity ?? 1));
-  function calculate() {
-    return sell(stock, selection, {
+  function saleInput(): Sale {
+    return {
       ...form,
       date: form.saleDate,
       unitSaleCents: yuanToCents(form.sale),
@@ -727,8 +770,9 @@ export function SellModal({
         form.platformFeeMode === 'percent'
           ? percentageToBasisPoints(form.platformFee)
           : yuanToCents(form.platformFee),
-    });
+    };
   }
+  const calculate = () => sell(stock, selection, saleInput());
   let calculation: ReturnType<typeof sell> | undefined;
   let error = '';
   try {
@@ -775,8 +819,12 @@ export function SellModal({
         paid.receivedCents,
         paid.settlementReason,
       );
-      await onSave(mergeRows(updates, r.updates), t.movements);
-    } else await onSave(updates, t.movements);
+      await onSave(mergeRows(updates, r.updates), t.movements, saleInput(), selection, {
+        shipping,
+        other,
+        receiptBasis,
+      });
+    } else await onSave(updates, t.movements, saleInput(), selection, { shipping, other });
   }
   return (
     <Modal title={`售出 · ${item.name}`} onClose={onClose}>
@@ -949,11 +997,32 @@ export function SellModal({
         ) : (
           <small role="status">{form.sale ? error : '填写单件成交价后预览整单费用与净收益'}</small>
         )}
+        {funds && calculation && (
+          <>
+            <PaymentFields
+              label="另付运费"
+              amount={calculation.shippingCents}
+              date={form.saleDate}
+              value={shipping}
+              onChange={setShipping}
+            />
+            <PaymentFields
+              label="其他费用"
+              amount={calculation.otherFeeCents}
+              date={form.saleDate}
+              value={other}
+              onChange={setOther}
+            />
+          </>
+        )}
         <SalePaymentFields
           payment={payment}
           onChange={setPayment}
           expected={calculation?.expectedReceiptCents ?? 0}
         />
+        {funds && payment.paymentStatus === 'received' && (
+          <BasisField date={form.saleDate} value={receiptBasis} onChange={setReceiptBasis} />
+        )}
         <AsyncButton className="primary full" type="submit">
           确认售出
         </AsyncButton>

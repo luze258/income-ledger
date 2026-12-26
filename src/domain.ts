@@ -53,6 +53,12 @@ export function safeInteger(value: number) {
   if (!Number.isSafeInteger(value)) throw new RangeError('金额或数量超出安全范围');
   return value;
 }
+/** 完整退出的库存保留原行供售后追溯，不能再作为在库商品。 */
+export function isClosed(item: Item) {
+  return 'closedAt' in item && item.closedAt != null;
+}
+export const availableStock = (item: Item) =>
+  item.status === 'in_stock' && item.deletedAt == null && !isClosed(item);
 export function proportion(amount: number, part: number, total: number) {
   if ([amount, part, total].some((n) => !Number.isSafeInteger(n) || n < 0) || !total)
     throw new RangeError('分摊金额或数量无效');

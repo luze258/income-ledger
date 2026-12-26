@@ -1,0 +1,144 @@
+{
+  "format": "income-ledger-backup",
+  "version": 6,
+  "exportedAt": "2026-10-26T08:00:00.000Z",
+  "items": [
+    {
+      "id": "item",
+      "batchId": "a",
+      "productId": "p",
+      "category": "测试",
+      "name": "合成",
+      "quantity": 1,
+      "purchaseCents": 50000,
+      "purchaseDate": "2026-10-10",
+      "status": "in_stock",
+      "tags": ["合成"],
+      "createdAt": 1,
+      "closedAt": 3,
+      "closedReason": "purchase_return",
+      "closedSourceId": "ret"
+    }
+  ],
+  "imageDataByItemId": { "item": "data:image/png;base64,YWJj" },
+  "categories": ["测试"],
+  "templates": [],
+  "inventoryMovements": [
+    {
+      "id": "move",
+      "itemId": "item",
+      "kind": "purchase_return",
+      "quantityBefore": 1,
+      "quantityAfter": 0,
+      "quantityDelta": -1,
+      "unitCents": 50000,
+      "shippingCents": 0,
+      "platformFeeValue": 0,
+      "otherFeeCents": 0,
+      "createdAt": 3,
+      "businessDate": "2026-10-23",
+      "sourceId": "ret"
+    }
+  ],
+  "finance": { "capitalLimitCents": 800000, "afterSales": [], "monthlyGoalCents": 0 },
+  "fundOpening": {
+    "id": "open",
+    "poolId": "pool",
+    "openedAt": 1,
+    "businessDate": "2026-10-01",
+    "openingCashCents": 20000,
+    "sourceRevision": 0,
+    "shares": []
+  },
+  "fundOperations": [
+    {
+      "id": "open-op",
+      "epoch": "old",
+      "requestId": "open",
+      "sourceType": "opening",
+      "sourceId": "pool",
+      "action": "enable",
+      "sourceRevision": 0,
+      "canonicalInput": "{\"businessDate\":\"2026-10-01\",\"amountCents\":20000}",
+      "before": [],
+      "after": [],
+      "resultRefs": ["open"],
+      "commitSeq": 0,
+      "createdAt": 1
+    },
+    {
+      "id": "op",
+      "epoch": "old",
+      "requestId": "pay",
+      "sourceType": "batch",
+      "sourceId": "a",
+      "action": "pay",
+      "sourceRevision": 0,
+      "canonicalInput": "{\"businessDate\":\"2026-10-10\",\"amountCents\":50000}",
+      "before": [],
+      "after": [],
+      "resultRefs": ["expense"],
+      "commitSeq": 1,
+      "createdAt": 2
+    },
+    {
+      "id": "out",
+      "epoch": "old",
+      "requestId": "send",
+      "sourceType": "purchase_return",
+      "sourceId": "ret",
+      "action": "send",
+      "sourceRevision": 0,
+      "canonicalInput": "{\"businessDate\":\"2026-10-23\",\"quantity\":1}",
+      "before": [],
+      "after": [],
+      "resultRefs": ["ret", "move"],
+      "commitSeq": 2,
+      "createdAt": 3
+    }
+  ],
+  "fundEntries": [
+    {
+      "id": "expense",
+      "operationId": "op",
+      "poolId": "pool",
+      "sourceType": "batch",
+      "sourceId": "a",
+      "component": "purchase",
+      "businessDate": "2026-10-10",
+      "amountCents": -50000,
+      "lineNo": 0
+    }
+  ],
+  "fundObligations": [
+    {
+      "id": "p1",
+      "sourceType": "batch",
+      "sourceId": "a",
+      "component": "purchase",
+      "payableCents": 50000,
+      "waivedCents": 0,
+      "status": "paid",
+      "paidDate": "2026-10-10",
+      "paidEntryId": "expense",
+      "includedInOpening": false,
+      "sourceRevision": 1
+    }
+  ],
+  "purchaseReturns": [
+    {
+      "id": "ret",
+      "itemId": "item",
+      "batchId": "a",
+      "movementId": "move",
+      "quantity": 1,
+      "businessDate": "2026-10-23",
+      "principalCents": 50000,
+      "waivedCents": 0,
+      "lossCents": 0
+    }
+  ],
+  "fundChecks": [
+    { "id": "check", "businessDate": "2026-10-24", "bookCents": -30000, "observedCents": -30000 }
+  ]
+}
