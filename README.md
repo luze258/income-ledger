@@ -30,6 +30,25 @@
 
 截图使用合成数据，浏览器预览另行标注。
 
+### 自动记账与经营分析（v2.5.0 浏览器预览）
+
+在经营总览查看回款与资金占用。启用自动记账时，只填写可用的经营现金，旧库存另行核实。
+
+![经营总览和待处理事项](docs/screenshots/dashboard-2.5.0.png)
+
+<details>
+<summary>查看期初开账、经营分析、资金流水和采购退款</summary>
+
+![核实期初现金及历史业务](docs/screenshots/opening-2.5.0.png)
+
+![经营分析中的净收益与资金占用](docs/screenshots/analysis-2.5.0.png)
+
+![按交易追溯经营现金变动](docs/screenshots/cash-2.5.0.png)
+
+![采购退货及待收退款](docs/screenshots/return-2.5.0.png)
+
+</details>
+
 ### 跨批次订单预览（v2.4.0）
 
 ![桌面端同款两批次出货及平台单号](docs/screenshots/order-2.4.0.png)
@@ -148,7 +167,7 @@ npm run check:versions
 npm test
 npx tsc --noEmit
 npm run build
-cargo test --manifest-path src-tauri/Cargo.toml --lib
+cargo test --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored
 npm run tauri build -- --bundles nsis
 ```
 

@@ -21,7 +21,7 @@ jobs:
       - run: npm run check:versions
       - run: npm run test
       - run: npx tsc --noEmit
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored
       - name: Ensure tag matches the application version
         shell: pwsh
         run: |

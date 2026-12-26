@@ -1,0 +1,138 @@
+{
+  "daily": [
+    ["enable", 200000],
+    ["purchase", 120000],
+    ["purchase", 120000],
+    ["sale", 120000],
+    ["settle", 48000],
+    ["settle", 47000],
+    ["receive", 92600],
+    ["receive", 138100],
+    ["correct_receipt", 138200],
+    ["reverse_receipt", 92600],
+    ["receive", 138200],
+    ["return", 135200],
+    ["recover", 135200],
+    ["write_off", 133700],
+    ["send", 132700],
+    ["refund", 162700],
+    ["correct", 161700],
+    ["reverse", 132700],
+    ["undo_send", 133700],
+    ["deposit", 136700],
+    ["check", 136700],
+    ["withdrawal", 136600],
+    ["purchase", 96600],
+    ["sale", 141200],
+    ["purchase", 101200],
+    ["void_purchase", 141200]
+  ],
+  "restore": {
+    "storage": {
+      "cashCents": -30000,
+      "entries": 1,
+      "reject": [
+        {
+          "id": "开账金额多一分",
+          "replace": { "/fundOpening/openingCashCents": 20001 },
+          "error": "开账操作与期初数据不符"
+        },
+        {
+          "id": "采购少扣一分",
+          "replace": { "/fundEntries/0/amountCents": -49999 },
+          "error": "操作与流水内容不符"
+        },
+        {
+          "id": "寄回日期与原操作不同",
+          "replace": {
+            "/purchaseReturns/0/businessDate": "2026-10-24",
+            "/inventoryMovements/0/businessDate": "2026-10-24"
+          },
+          "error": "寄回操作与采购退货记录不符"
+        },
+        {
+          "id": "已付采购仅够覆盖部分退货本金",
+          "replace": {
+            "/fundObligations/0/payableCents": 49999,
+            "/fundEntries/0/amountCents": -49999,
+            "/fundOperations/1/canonicalInput": "{\"businessDate\":\"2026-10-10\",\"amountCents\":49999}"
+          },
+          "error": "批次累计采购退货本金超过原批次已付金额"
+        }
+      ]
+    },
+    "split": {
+      "cashCents": 148000,
+      "entries": 1,
+      "reject": [
+        {
+          "id": "漏掉分笔收款操作及流水",
+          "dropLastOperation": true,
+          "replace": { "/fundEntries": [] },
+          "error": "期初后正额实收"
+        },
+        {
+          "id": "期初本金差一分",
+          "replace": { "/fundOpening/shares/0/principalCents": 80001 },
+          "error": "期初分片本金"
+        },
+        {
+          "id": "期初份额超过原销售行",
+          "replace": { "/fundOpening/shares/0/quantity": 3 },
+          "error": "期初待收数量"
+        },
+        {
+          "id": "期初关联其他销售行",
+          "replace": { "/fundOpening/shares/0/saleLineId": "unrelated" },
+          "error": "期初待收分片"
+        },
+        {
+          "id": "收款分配日期不匹配",
+          "replace": { "/fundOperations/1/after/0/receivedDate": "2026-12-25" },
+          "error": "收款分配与实收输入不符"
+        },
+        {
+          "id": "收款流水多一分",
+          "replace": { "/fundEntries/0/amountCents": 48001 },
+          "error": "操作与流水内容不符"
+        }
+      ]
+    },
+    "daily": {
+      "cashCents": 141200,
+      "entries": 24,
+      "reject": [
+        {
+          "id": "直接到账销售缺少分配",
+          "replace": { "/fundOperations/23/after": [] },
+          "error": "直接到账缺少分配证据"
+        },
+        {
+          "id": "售后退款多支出一分",
+          "replace": { "/fundEntries/9/amountCents": -3001 },
+          "error": "操作与流水内容不符"
+        },
+        {
+          "id": "核对记录多一分",
+          "replace": { "/fundChecks/0/observedCents": 136601 },
+          "error": "资金核对操作与记录不符"
+        },
+        {
+          "id": "提取金额不符",
+          "replace": { "/fundEntries/18/amountCents": -101 },
+          "error": "操作与流水内容不符"
+        },
+        {
+          "id": "回款撤销少冲一分",
+          "replace": { "/fundEntries/7/amountCents": -45599 },
+          "error": "冲销"
+        },
+        {
+          "id": "寄回运费金额不符",
+          "replace": { "/fundEntries/11/amountCents": -999 },
+          "error": "操作与流水内容不符"
+        }
+      ]
+    }
+  }
+}

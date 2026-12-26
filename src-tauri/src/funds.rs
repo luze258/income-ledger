@@ -2058,6 +2058,7 @@ fn validate(s: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod contracts;
     async fn migrate(pool: &sqlx::SqlitePool, n: usize) {
         for migration in migrations().iter().take(n) {
             sqlx::raw_sql(migration.sql).execute(pool).await.unwrap();
@@ -2603,8 +2604,15 @@ mod tests {
         let epoch = read(&p, true, true, None).await.unwrap()["revision"]["epoch"].clone();
         let steps = array(&sample, "steps").unwrap();
         assert!(steps.len() >= 20);
+        let cases = contracts::cases();
+        let expected_steps = cases["daily"].as_array().unwrap();
+        assert_eq!(steps.len(), expected_steps.len());
         for (n, step) in steps.iter().enumerate() {
             let mut cmd = step["change"].clone();
+            assert_eq!(
+                cmd["book"]["fundOperations"][0]["action"], expected_steps[n][0],
+                "step {n}"
+            );
             cmd["epoch"] = epoch.clone();
             cmd["book"]["fundOperations"][0]["epoch"] = epoch.clone();
             let saved = commit(&p, &cmd)
@@ -2621,6 +2629,7 @@ mod tests {
                     .map(|e| number(e, "amountCents").unwrap())
                     .sum::<i64>();
             assert_eq!(cash, step["cash"].as_i64().unwrap(), "step {n}");
+            assert_eq!(cash, expected_steps[n][1].as_i64().unwrap(), "step {n}");
         }
         p.close().await;
         let p = SqlitePoolOptions::new()
@@ -2652,6 +2661,7 @@ mod tests {
             actual["revision"]["version"],
             expected["revision"]["version"]
         );
+        contracts::check_restore(&cases["restore"]["daily"], &sample["final"]).await;
     }
     #[tokio::test]
     async fn file_two_writers_export_and_reopen() {
