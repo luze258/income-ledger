@@ -318,16 +318,25 @@ it('B/F13 F28 配额失败保留完整原账及纪元，明确重试仅写一次
 });
 
 it('B 首次升级空间不足时原账仍可导出，禁止半升级状态写入', async () => {
-  const a = await windowStore();
-  const old = JSON.stringify({ items: [], categories: ['旧账'] });
-  memory.set(bundle, old);
-  vi.spyOn(mock, 'setItem').mockImplementation(() => {
-    throw new DOMException('full', 'QuotaExceededError');
+  // 首次升级依赖浏览器写锁，不能依赖运行测试的 Node 版本提供它。
+  vi.stubGlobal('navigator', {
+    locks: { request: (_name: string, action: () => Promise<unknown>) => action() },
   });
-  expect((await a.initializeStorage()).warning).toContain('空间不足');
-  await expect(a.saveCategories(['新账'])).rejects.toThrow('空间不足');
-  expect(JSON.parse(await a.exportStoredBackup()).categories).toEqual(['旧账']);
-  expect(memory.get(bundle)).toBe(old);
+  try {
+    const a = await windowStore();
+    const old = JSON.stringify({ items: [], categories: ['旧账'] });
+    memory.set(bundle, old);
+    const write = vi.spyOn(mock, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    expect((await a.initializeStorage()).warning).toContain('空间不足');
+    expect(write).toHaveBeenCalledWith(bundle, expect.any(String));
+    await expect(a.saveCategories(['新账'])).rejects.toThrow('空间不足');
+    expect(JSON.parse(await a.exportStoredBackup()).categories).toEqual(['旧账']);
+    expect(memory.get(bundle)).toBe(old);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 it('B 无同源写锁时可查看和备份，不能并发写入', async () => {
   vi.stubGlobal('navigator', {});
